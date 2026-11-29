@@ -47,10 +47,13 @@
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     eye: '<path d="M2 12s3-8 10-8 10 8 10 8-3 8-10 8-10-8-10-8Z"/><circle cx="12" cy="12" r="3"/>',
     lock: '<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    caretUp: '<path d="m7 14 5-5 5 5"/>',
+    caretDown: '<path d="m7 10 5 5 5-5"/>',
+    bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
     eyeOff: '<path d="M9.9 4.24A9 9 0 0 1 12 4c7 0 10 8 10 8a13.2 13.2 0 0 1-1.67 2.68M6.61 6.61A13.5 13.5 0 0 0 2 12s3 8 10 8a9.7 9.7 0 0 0 5.39-1.61"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24M2 2l20 20"/>',
   };
   const icon = (name, cls = "") => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
-  const MARK = `<svg viewBox="0 0 64 64" class="mark" aria-hidden="true"><defs><linearGradient id="gwg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c6f432"/><stop offset=".55" stop-color="#7ef0c2"/><stop offset="1" stop-color="#6c9bff"/></linearGradient></defs><rect width="64" height="64" rx="18" fill="#111317"/><g fill="none" stroke="url(#gwg)" stroke-linecap="round"><circle cx="32" cy="32" r="20" stroke-width="3.2" stroke-dasharray="104 22" transform="rotate(-40 32 32)"/><circle cx="32" cy="32" r="13" stroke-width="3.2" stroke-dasharray="60 22" transform="rotate(130 32 32)"/><circle cx="32" cy="32" r="6" stroke-width="3.2"/></g></svg>`;
+  const MARK = `<svg viewBox="0 0 64 64" class="mark" aria-hidden="true"><defs><linearGradient id="gwg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ee6c1"/><stop offset=".55" stop-color="#52b6ff"/><stop offset="1" stop-color="#9d8cff"/></linearGradient></defs><rect width="64" height="64" rx="18" fill="#0a1b23"/><g fill="none" stroke="url(#gwg)" stroke-linecap="round"><circle cx="32" cy="32" r="20" stroke-width="3.2" stroke-dasharray="104 22" transform="rotate(-40 32 32)"/><circle cx="32" cy="32" r="13" stroke-width="3.2" stroke-dasharray="60 22" transform="rotate(130 32 32)"/><circle cx="32" cy="32" r="6" stroke-width="3.2"/></g></svg>`;
 
   // Reactions are stored under their original keys; shown as icons.
   const REACTIONS = [
@@ -223,37 +226,109 @@
   }
 
   // ---------- charts ----------
-  function areaChart(points, { unit = "", height = 150, id = "c" } = {}) {
+  // points: values by week index (null = gap). proj: optional value at index projI, drawn dashed from the last point.
+  function areaChart(points, { unit = "", height = 150, id = "c", proj = null, projI = null } = {}) {
     const pts = points.map((v, i) => ({ i, v })).filter((p) => p.v != null);
     if (pts.length < 2) return `<div class="empty"><span class="icon-btn">${icon("up")}</span>The trend line appears after the second weigh-in.</div>`;
-    const W = 340, H = height, L = 34, R = 10, T = 18, B = 22;
-    const vs = pts.map((p) => p.v);
+    const W = 340, H = height, L = 34, R = 12, T = 20, B = 22;
+    const vs = pts.map((p) => p.v).concat(proj != null ? [proj] : []);
     let lo = Math.min(...vs), hi = Math.max(...vs);
     const pad = Math.max((hi - lo) * 0.15, 0.5); lo -= pad; hi += pad;
-    const maxI = Math.max(points.length - 1, 1);
+    const maxI = Math.max(points.length - 1, projI || 0, 1);
     const x = (i) => L + (i / maxI) * (W - L - R);
     const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+    let len = 0;
+    pts.forEach((p, k) => { if (k) len += Math.hypot(x(p.i) - x(pts[k - 1].i), y(p.v) - y(pts[k - 1].v)); });
     const line = pts.map((p, k) => (k ? "L" : "M") + x(p.i).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
     const area = line + ` L${x(pts[pts.length - 1].i).toFixed(1)} ${H - B} L${x(pts[0].i).toFixed(1)} ${H - B} Z`;
     const grid = [0, 0.5, 1].map((f) => lo + (hi - lo) * f);
-    const step = Math.ceil(points.length / 6);
+    const n = maxI + 1, step = Math.ceil(n / 7);
     const last = pts[pts.length - 1];
+    const projPath = proj != null && projI > last.i ? `<path d="M${x(last.i).toFixed(1)} ${y(last.v).toFixed(1)} L${x(projI).toFixed(1)} ${y(proj).toFixed(1)}" class="proj"/><circle cx="${x(projI)}" cy="${y(proj)}" r="3" fill="none" stroke="var(--accent)" stroke-width="1.5" opacity=".7"/>` : "";
     return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Trend chart">
-      <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+      <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".26"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
       ${grid.map((g) => `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="grid"/><text x="${L - 8}" y="${y(g) + 3}" class="tick" text-anchor="end">${fmt1(g)}</text>`).join("")}
-      ${points.map((_, i) => (i % step === 0 || i === points.length - 1 ? `<text x="${x(i)}" y="${H - 4}" class="tick" text-anchor="middle">${i === 0 ? "S" : "W" + i}</text>` : "")).join("")}
-      <path d="${area}" fill="url(#${id})"/>
-      <path d="${line}" class="line"/>
+      ${Array.from({ length: n }, (_, i) => (i % step === 0 || i === n - 1 ? `<text x="${x(i)}" y="${H - 4}" class="tick" text-anchor="middle">${i === 0 ? "S" : "W" + i}</text>` : "")).join("")}
+      <path d="${area}" fill="url(#${id})" style="animation:fade .9s .3s both"/>
+      ${projPath}
+      <path d="${line}" class="line" style="--len:${Math.ceil(len) + 2}"/>
+      <circle cx="${x(last.i)}" cy="${y(last.v)}" r="5" class="halo"/>
       ${pts.map((p) => `<circle cx="${x(p.i)}" cy="${y(p.v)}" r="${p === last ? 4.5 : 3}" class="pt ${p === last ? "last" : ""}"/>`).join("")}
-      <text x="${Math.min(Math.max(x(last.i), L + 20), W - R - 4)}" y="${Math.max(y(last.v) - 12, 10)}" class="val" text-anchor="${x(last.i) > W - 60 ? "end" : "middle"}">${fmt1(last.v)}${unit}</text>
+      <text x="${Math.min(Math.max(x(last.i), L + 20), W - R - 4)}" y="${Math.max(y(last.v) - 13, 11)}" class="val" text-anchor="${x(last.i) > W - 60 ? "end" : "middle"}">${fmt1(last.v)}${unit}</text>
     </svg>`;
   }
 
-  function ring(frac, big, small) {
-    const r = 40, c = 2 * Math.PI * r;
-    return `<div class="ring"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="${r}" fill="none" stroke-width="7" class="track"/><circle cx="46" cy="46" r="${r}" fill="none" stroke-width="7" class="bar" stroke-dasharray="${c}" stroke-dashoffset="${c}" data-off="${c * (1 - Math.max(0, Math.min(1, frac)))}"/></svg><div class="lbl"><b class="num">${big}</b><small>${small}</small></div></div>`;
+  const animateRings = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    $$(".orb .arc").forEach((b) => (b.style.strokeDashoffset = b.dataset.off));
+  }));
+
+  // ---------- orb: a living signal (blurred color fields + three progress arcs) ----------
+  // arcs: [{ color: "--sky", p: 0..1 }]; blobs follow the same colors, sized by progress.
+  const ORB_SLOTS = [-90, 30, 150];
+  function arcPath(cx, cy, r, a0, a1) {
+    const p = (a) => [cx + r * Math.cos((a * Math.PI) / 180), cy + r * Math.sin((a * Math.PI) / 180)];
+    const s = p(a0), e = p(a1);
+    return `M${s[0].toFixed(1)} ${s[1].toFixed(1)}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${e[0].toFixed(1)} ${e[1].toFixed(1)}`;
   }
-  const animateRings = () => requestAnimationFrame(() => $$(".ring .bar").forEach((b) => (b.style.strokeDashoffset = b.dataset.off)));
+  function orbHTML(arcs, center, label = "Progress") {
+    let svg = `<circle cx="170" cy="170" r="128" fill="none" stroke="var(--line)" stroke-width="1" stroke-dasharray="1 6"/>`;
+    arcs.forEach((a, i) => {
+      if (a.hide) return;
+      const a0 = ORB_SLOTS[i] - 48, a1 = ORB_SLOTS[i] + 48, d = arcPath(170, 170, 154, a0, a1);
+      const L = (Math.PI * 154 * 96) / 180, p = Math.max(0, Math.min(1, a.p || 0));
+      svg += `<path d="${d}" fill="none" stroke="var(--line)" stroke-width="5" stroke-linecap="round"/>`;
+      if (p > 0.01) svg += `<path d="${d}" class="arc" fill="none" stroke="var(${a.color})" stroke-width="5" stroke-linecap="round" stroke-dasharray="${L.toFixed(1)}" stroke-dashoffset="${L.toFixed(1)}" data-off="${(L * (1 - p)).toFixed(1)}"/>`;
+    });
+    return `<div class="orb" data-orb='${JSON.stringify(arcs.map((a) => [a.color, a.p || 0]))}'>
+      <canvas width="560" height="560" aria-hidden="true"></canvas>
+      <svg viewBox="0 0 340 340" role="img" aria-label="${esc(label)}">${svg}</svg>
+      <div class="orbmid">${center}</div></div>`;
+  }
+  let orbRaf = 0;
+  function startOrbs() {
+    cancelAnimationFrame(orbRaf);
+    const el = $(".orb[data-orb]"); if (!el) return;
+    const cv = $("canvas", el), cx = cv.getContext("2d");
+    const cs = getComputedStyle(el);
+    const rgb = (v) => { v = (v || "").trim(); if (v[0] !== "#") return [120, 200, 210]; if (v.length === 4) v = "#" + v[1] + v[1] + v[2] + v[2] + v[3] + v[3]; return [1, 3, 5].map((k) => parseInt(v.slice(k, k + 2), 16)); };
+    const parts = JSON.parse(el.dataset.orb).map(([c, p]) => ({ c: rgb(cs.getPropertyValue(c)), p }));
+    const mid = rgb(cs.getPropertyValue("--accent"));
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const draw = (ms) => {
+      const t = ms / 1000, W = cv.width, c = W / 2, R = W * 0.25;
+      cx.clearRect(0, 0, W, W); cx.globalCompositeOperation = "screen";
+      const blob = (q, x, y, r, al) => { const g = cx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, `rgba(${q},${al})`); g.addColorStop(0.55, `rgba(${q},${al * 0.45})`); g.addColorStop(1, `rgba(${q},0)`); cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill(); };
+      parts.forEach((pt, i) => {
+        const a = ((ORB_SLOTS[i] + t * 6 + Math.sin(t * 0.5 + i * 2) * 10) * Math.PI) / 180, dist = R * (0.5 + 0.12 * Math.sin(t * 0.7 + i));
+        blob(pt.c, c + Math.cos(a) * dist, c + Math.sin(a) * dist, R * (0.8 + 0.6 * pt.p) * (1 + 0.04 * Math.sin(t * 1.1 + i)), 0.4 + 0.4 * pt.p);
+      });
+      blob(mid, c, c, R * 0.75, 0.32);
+    };
+    const loop = (ms) => { if (!el.isConnected) return; draw(ms); orbRaf = requestAnimationFrame(loop); };
+    if (still || document.hidden) draw(4000); else orbRaf = requestAnimationFrame(loop);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) startOrbs(); else cancelAnimationFrame(orbRaf); });
+
+  // ---------- calendar reminder (.ics file, no server needed) ----------
+  function downloadReminders() {
+    const p2 = (n) => String(n).padStart(2, "0");
+    const stamp = (dt, h, m = 0) => `${dt.getFullYear()}${p2(dt.getMonth() + 1)}${p2(dt.getDate())}T${p2(h)}${p2(m)}00`;
+    const cw = currentWeek();
+    const loggedNow = state.me && entriesFor(state.me.id).some((e) => e.week === cw);
+    const firstWeek = today() < START ? 0 : Math.min(C.weeks, cw + (loggedNow ? 1 : 0));
+    const first = weekDate(firstWeek);
+    const count = Math.max(1, C.weeks - firstWeek + 1);
+    const url = location.href.split(/[?#]/)[0];
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Good Wood//Weigh-ins//EN", "CALSCALE:GREGORIAN", "BEGIN:VEVENT",
+      `UID:gwwlc-weighin-${C.startDate}@goodwood`, `DTSTAMP:${stamp(new Date(), 0)}`, `DTSTART:${stamp(first, 7)}`, `DTEND:${stamp(first, 7, 15)}`,
+      `RRULE:FREQ=WEEKLY;COUNT=${count}`, "SUMMARY:Good Wood weigh-in", `DESCRIPTION:Step on the scale and log it: ${url}`, `URL:${url}`,
+      "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Good Wood weigh-in", "TRIGGER:PT0M", "END:VALARM", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+    link.download = "good-wood-weigh-ins.ics"; document.body.append(link); link.click();
+    setTimeout(() => link.parentNode && link.parentNode.removeChild(link), 1000);
+    toast("Calendar file ready. Open it to add the reminders.");
+  }
 
   // ---------- shell ----------
   const TABS = [["me", "home", "Home"], ["board", "trophy", "Ranks"], ["group", "users", "Group"], ["shout", "feed", "Feed"]];
@@ -266,7 +341,7 @@
     $("#brand").innerHTML = MARK + "<span>Good Wood</span>";
     $("#topRight").innerHTML = state.admin
       ? `<span class="pill warn">${icon("shield", "sm")}Commissioner</span>`
-      : state.me ? `<button class="me-btn" id="meBtn" aria-label="Account">${avatar(state.me, "sm")}</button>` : "";
+      : state.me ? `<div class="top-r">${statusPill()}<button class="me-btn" id="meBtn" aria-label="Account">${avatar(state.me, "sm")}</button></div>` : "";
     const mb = $("#meBtn"); if (mb) mb.onclick = accountSheet;
     $tabs.innerHTML = TABS.map(([k, ic, l]) => `<button data-tab="${k}" class="${state.tab === k ? "active" : ""}" aria-label="${l}">${icon(ic)}<span>${l}</span></button>`).join("");
     $$("button", $tabs).forEach((b) => (b.onclick = () => { if (state.tab !== b.dataset.tab) { haptic(); state.tab = b.dataset.tab; render(); window.scrollTo({ top: 0 }); } }));
@@ -275,6 +350,30 @@
     else if (!state.me) renderLogin();
     else ({ me: renderMe, board: renderBoard, group: renderGroup, shout: renderFeed }[state.tab])();
     animateRings();
+    startOrbs();
+  }
+
+  // Weigh-in timing for the signed-in person.
+  function weighInfo() {
+    const cw = currentWeek();
+    const before = today() < START;
+    const logged = !!state.me && entriesFor(state.me.id).some((e) => e.week === cw);
+    const over = cw >= C.weeks && logged;
+    const nextW = logged ? cw + 1 : cw;
+    const next = weekDate(nextW);
+    const t0 = new Date(today()); t0.setHours(0, 0, 0, 0);
+    const days = Math.round((next - t0) / DAY);
+    return { cw, before, logged, over, nextW, next, days };
+  }
+  const dayWord = (n) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
+  const longDate = (d) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+  function statusPill() {
+    const w = weighInfo();
+    if (w.before) { const n = Math.max(0, Math.ceil((START - today()) / DAY)); return `<span class="status"><i></i>Starts ${n <= 1 ? "tomorrow" : "in " + n + " days"}</span>`; }
+    if (w.over) return `<span class="status live"><i></i>Final week in</span>`;
+    if (!w.logged) return `<span class="status due"><i></i>Weigh-in open</span>`;
+    return `<span class="status live"><i></i>${weekLabel(w.cw)} logged</span>`;
   }
 
   async function accountSheet() {
@@ -366,21 +465,29 @@
   // ---------- login ----------
   function renderLogin() {
     const before = today() < START;
+    const cw = currentWeek();
+    const startTxt = START.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+    const arcs = [
+      { color: "--mint", p: before ? 0.15 : Math.max(0.15, cw / C.weeks) },
+      { color: "--sky", p: 0.55 },
+      { color: "--violet", p: 0.4 },
+    ].map((a) => ({ ...a, hide: true }));
     $app.innerHTML = `
       <section class="login-hero">
-        ${MARK}
+        ${orbHTML(arcs, MARK, "Good Wood")}
+        <div class="when">${before ? `Starts ${startTxt}` : `${weekLabel(cw)} of ${C.weeks} · in progress`}</div>
         <h1>Good Wood<span>Weight Loss Challenge</span></h1>
-        <p>${before ? `Starts ${START.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}` : `${weekLabel(currentWeek())} of ${C.weeks} · in progress`}</p>
+        <p>${C.weeks} weeks. Weekly weigh-ins. Ranked by percent, so every body competes evenly.</p>
         ${before ? `<div class="countdown" id="cd"></div>` : ""}
       </section>
-      <form id="loginForm" class="card stack" style="--i:1; margin-top:22px" autocomplete="on">
+      <form id="loginForm" class="card lit stack" style="--i:2; margin-top:22px" autocomplete="on">
         <label class="field"><span>Name</span><input class="input" name="name" autocomplete="username" autocapitalize="words" required placeholder="Your name"></label>
-        <label class="field"><span>PIN</span><input class="input" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" required placeholder="••••"></label>
+        <label class="field"><span>PIN</span><input class="input" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" required placeholder="4+ digits"></label>
         <button class="btn primary block">Log in</button>
-        <p class="dim" style="font-size:12px;text-align:center">Your PIN comes from the commissioner.</p>
+        <p class="dim" style="font-size:12.5px;text-align:center">Your PIN comes from the commissioner.</p>
       </form>
       ${installCard()}
-      <p style="text-align:center;margin:22px 0 8px"><a href="#" id="adminLink" class="link">${icon("shield", "sm")}Commissioner access</a></p>`;
+      <p style="text-align:center;margin:18px 0 8px"><a href="#" id="adminLink" class="link">${icon("shield", "sm")}Commissioner access</a></p>`;
     if (before) tickCountdown();
     $("#loginForm").onsubmit = async (e) => {
       e.preventDefault();
@@ -399,53 +506,107 @@
     const el = $("#cd"); if (!el) return;
     const ms = Math.max(0, START - new Date());
     const d = Math.floor(ms / DAY), h = Math.floor((ms % DAY) / 3600000), m = Math.floor((ms % 3600000) / 60000), s = Math.floor((ms % 60000) / 1000);
-    el.innerHTML = [[d, "Days"], [h, "Hrs"], [m, "Min"], [s, "Sec"]].map(([v, l]) => `<div><b>${String(v).padStart(2, "0")}</b><small>${l}</small></div>`).join("");
+    el.innerHTML = [[d, "days"], [h, "hours"], [m, "min"], [s, "sec"]].map(([v, l]) => `<div><b>${String(v).padStart(2, "0")}</b><small>${l}</small></div>`).join("");
     clearTimeout(tickCountdown._t); tickCountdown._t = setTimeout(tickCountdown, 1000);
   }
 
   function installCard() {
     if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) return "";
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    return `<section class="card install" style="--i:2">
+    return `<section class="card install" style="--i:3">
       <span class="icon-btn">${icon("share")}</span>
       <div><b>Install on your phone</b><p>${ios ? "In Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>." : "In your browser menu, tap <b>Install app</b> or <b>Add to Home screen</b>."}</p></div>
     </section>`;
   }
 
   // ---------- home ----------
+  // Derived, read-only insights for one person (no extra data stored).
+  function insights(p) {
+    if (!p.hasStart) return null;
+    const g = goalSign(p.user);
+    const weekly = [];
+    p.entries.forEach((e) => { if (e.week < 1) return; const prev = weightAt(p.entries, e.week - 1); if (prev != null) weekly.push({ week: e.week, lbs: (e.weight - prev) * g }); });
+    const best = weekly.length ? weekly.reduce((a, b) => (b.lbs > a.lbs ? b : a)) : null;
+    const lastWk = weekly.length ? weekly[weekly.length - 1] : null;
+    const span = p.latestWeek || 0;
+    const perWeek = span >= 1 ? p.lbsScore / span : null;
+    const projPct = span >= 2 && p.latestWeek < C.weeks ? (p.pct / span) * C.weeks : null;
+    const projWeight = projPct != null ? p.start * (1 + projPct / 100) : null;
+    const nextM = C.milestones.find((m) => m > p.score + 1e-9);
+    const prevM = C.milestones.filter((m) => m <= p.score + 1e-9).pop() || 0;
+    const toNext = nextM != null ? Math.max(0, (p.start * nextM) / 100 - p.lbsScore) : null;
+    const mFrac = nextM != null ? Math.max(0, Math.min(1, (p.score - prevM) / (nextM - prevM))) : 1;
+    return { weekly, best, lastWk, perWeek, projPct, projWeight, nextM, prevM, toNext, mFrac };
+  }
+
   function renderMe() {
     const u = state.me;
     const p = personStats(u);
-    const cw = currentWeek();
+    const ins = insights(p);
+    const wi = weighInfo();
+    const cw = wi.cw;
     const thisEntry = p.entries.find((e) => e.week === cw);
     const lastEntry = p.entries.filter((e) => e.week < cw).pop();
     const goalWord = u.track === "gain" ? "gained" : "lost";
+    const dirWord = u.track === "gain" ? "Up" : "Down";
     const points = [];
     for (let w = 0; w <= Math.max(cw, p.latestWeek || 0); w++) { const e = p.entries.find((x) => x.week === w); points.push(e ? e.weight : null); }
     const board = ranked(u.track, "all");
     const rankIdx = board.findIndex((x) => x.user.id === u.id);
+    const first = esc(u.name.split(/\s+/)[0]);
+    const attended = new Set(p.entries.map((e) => e.week)).size;
+
+    // Signal copy: lead with what is working, then the next step. No shame words.
+    let head, read;
+    if (!p.hasStart) {
+      head = `Lock in your starting weight, ${first}.`;
+      read = "It sets your baseline for all " + C.weeks + " weeks. Only you and the commissioner see the number; everyone else sees percent change.";
+    } else if (p.latestWeek === 0) {
+      head = `Baseline locked at <em class="num">${fmt1(p.start)} lb</em>.`;
+      read = `First weekly weigh-in is ${longDate(weekDate(1))}. Rankings use percent change, so every body competes evenly.`;
+    } else if (p.lbsScore > 0.05) {
+      head = `${dirWord} <em class="num">${fmt1(p.lbsScore)} lb</em> since the start.`;
+      read = `That is ${fmt1(Math.abs(p.pct))}% ${goalWord}${rankIdx >= 0 ? `, rank ${rankIdx + 1} of ${board.length} on the ${trackName(u.track).toLowerCase()} track` : ""}.` +
+        (ins.lastWk ? (ins.lastWk.lbs > 0.05 ? ` ${weekLabel(ins.lastWk.week)} moved ${fmt1(ins.lastWk.lbs)} lb the right way.` : ` ${weekLabel(ins.lastWk.week)} held steady.`) : "");
+    } else {
+      head = "Every week is a fresh line.";
+      read = `You have logged ${attended} of ${cw + 1} weigh-ins. Rankings reset weekly too, so one good week puts you on the board.`;
+    }
+    let focus;
+    if (wi.over) focus = ["Season complete", "Final weigh-in is in. Check Ranks for the final standings."];
+    else if (!wi.logged) focus = ["Next move", cw === 0 ? "Log your starting weight below to get on the board." : `Weigh in for ${weekLabel(cw)}. The window is open now.`];
+    else if (ins && ins.nextM != null && p.latestWeek > 0) focus = ["Next milestone", `${fmt1(ins.toNext)} lb to ${ins.nextM}% ${goalWord}. Next weigh-in ${longDate(wi.next)}, ${dayWord(wi.days)}.`];
+    else focus = ["Next weigh-in", `${longDate(wi.next)}, ${dayWord(wi.days)}.`];
+
+    const arcs = [
+      { color: "--sky", p: cw / C.weeks },
+      { color: "--accent", p: attended / (cw + 1) },
+      { color: "--violet", p: ins ? ins.mFrac : 0 },
+    ];
+    const center = p.hasStart
+      ? `<b class="num ${tone(p.score, p.pct)}" style="color:${Math.abs(p.pct) < 0.05 ? "var(--ink)" : ""}">${sign(p.pct)}${fmt1(Math.abs(p.pct))}<small>%</small></b><span>total change</span>`
+      : `<b class="num">${cw === 0 ? "W0" : "W" + cw}</b><span>of ${C.weeks} weeks</span>`;
+    const gauges = [
+      ["--sky", "Season", cw === 0 ? "Start" : "Wk " + cw, `of ${C.weeks}`],
+      ["--accent", "Rank", rankIdx >= 0 ? rankIdx + 1 : "–", rankIdx >= 0 ? `of ${board.length}` : ""],
+      ["--violet", ins && ins.nextM != null ? `To ${ins.nextM}%` : "Streak", ins && ins.nextM != null && p.latestWeek > 0 ? fmt1(ins.toNext) : p.streak, ins && ins.nextM != null && p.latestWeek > 0 ? "lb" : p.streak === 1 ? "wk" : "wks"],
+    ];
 
     $app.innerHTML = `<div class="stack">
-      ${p.hasStart ? `
-      <section class="card hero" style="--i:0">
-        <div class="hero-main">
-          <div>
-            <div class="eyebrow">Total change</div>
-            <div class="hero-num num ${tone(p.score, p.pct)}">${sign(p.pct)}${fmt1(Math.abs(p.pct))}<small>%</small></div>
-            <div class="hero-sub"><b class="num">${fmt1(Math.abs(p.change))} lb</b> ${p.lbsScore >= 0 ? goalWord : (u.track === "gain" ? "lost" : "gained")}${rankIdx >= 0 ? ` · Rank <b class="num">${rankIdx + 1}</b> of ${board.length}` : ""}</div>
-          </div>
-          ${ring(cw / C.weeks, cw === 0 ? "S" : cw, `of ${C.weeks} wks`)}
+      <section class="signal">
+        ${orbHTML(arcs, center, "Season, attendance and milestone progress")}
+        <div class="say">
+          <div class="when">${longDate(today())} · ${cw === 0 ? "Starting week" : weekLabel(cw) + " of " + C.weeks}</div>
+          <h1>${head}</h1>
+          <p class="read">${read}</p>
+          <div class="focus">${icon("target")}<div><small>${focus[0]}</small><span>${focus[1]}</span></div></div>
+          <div class="gauges">${gauges.map(([c, k, v, sfx], i) => `<div class="gauge" style="--i:${i}"><div class="k"><i style="background:var(${c})"></i>${k}</div><div class="v num">${v} <span>${sfx}</span></div></div>`).join("")}</div>
         </div>
-      </section>` : `
-      <section class="card hero" style="--i:0">
-        <div class="eyebrow">Welcome, ${esc(u.name)}</div>
-        <div class="hero-num" style="font-size:30px;letter-spacing:-.03em;margin-top:10px">Log your starting weight</div>
-        <div class="hero-sub">It sets your baseline. Only you and the commissioner can see it.</div>
-      </section>`}
+      </section>
 
-      <form id="wForm" class="card" style="--i:1">
+      <form id="wForm" class="card lit" style="--i:1">
         <div class="card-head">
-          <div><div class="card-title">${cw === 0 ? "Starting weigh-in" : weekLabel(cw) + " weigh-in"}</div><div class="muted" style="font-size:13px;margin-top:2px">${cw === 0 ? shortDate(START) : "Week of " + shortDate(weekDate(cw))}</div></div>
+          <div><div class="card-title">${cw === 0 ? "Starting weigh-in" : weekLabel(cw) + " weigh-in"}</div><div class="sub">${cw === 0 ? longDate(START) : "Week of " + shortDate(weekDate(cw))}</div></div>
           ${thisEntry ? `<span class="pill accent">${icon("check", "sm")}Logged</span>` : `<span class="pill warn live"><span class="dot"></span>Due</span>`}
         </div>
         <div class="weigh">
@@ -453,39 +614,58 @@
           <div class="weigh-input"><input name="weight" type="number" step="0.1" min="50" max="700" inputmode="decimal" placeholder="${lastEntry ? fmt1(lastEntry.weight) : "000.0"}" value="${thisEntry ? fmt1(thisEntry.weight) : ""}" aria-label="Weight in pounds"><span>lb</span></div>
           <button type="button" class="step" data-step="0.2" aria-label="Increase">${icon("plus")}</button>
         </div>
+        <div class="weigh-live num" id="wLive" aria-live="polite"></div>
         <button class="btn primary block">${thisEntry ? "Update weigh-in" : "Save weigh-in"}</button>
         ${lastEntry ? `<p class="hint">Last: <span class="num">${fmt1(lastEntry.weight)} lb</span> (${weekLabel(lastEntry.week)})</p>` : ""}
       </form>
 
       ${p.hasStart ? `
-      <div class="tiles">
-        <div class="tile" style="--i:2"><div class="eyebrow">Start</div><b class="num">${fmt1(p.start)}<small>lb</small></b></div>
-        <div class="tile" style="--i:3"><div class="eyebrow">Current</div><b class="num">${fmt1(p.latest)}<small>lb</small></b></div>
-        <div class="tile" style="--i:4"><div class="eyebrow">Streak</div><b class="num">${p.streak}<small>${p.streak === 1 ? "wk" : "wks"}</small></b></div>
-      </div>
-      <section class="card" style="--i:5">
-        <div class="card-head"><div class="card-title">Weight trend</div><span class="pill">${icon(u.track === "gain" ? "up" : "down", "sm")}${trackName(u.track)} track</span></div>
-        ${areaChart(points, { id: "meC" })}
+      <div class="sech" style="--i:2"><h2>Your trend</h2><p>${trackName(u.track)} track · ${u.showWeight ? "weight shared" : "weight private"}</p></div>
+      <section class="card glow" style="--i:3">
+        <div class="kv" style="margin-bottom:16px">
+          <div><div class="k">Avg per week</div><div class="v num">${ins.perWeek != null ? signed(ins.perWeek * goalSign(u)) + " lb" : "–"}</div></div>
+          <div><div class="k">Best week</div><div class="v num">${ins.best && ins.best.lbs > 0.05 ? signed(ins.best.lbs * goalSign(u)) + " lb" : "–"}</div></div>
+          <div><div class="k">On pace for</div><div class="v num">${ins.projPct != null ? signed(ins.projPct) + "%" : "–"}</div></div>
+        </div>
+        ${areaChart(points, { id: "meC", proj: ins.projWeight, projI: ins.projWeight != null ? C.weeks : null })}
+        ${ins.projPct != null ? `<p class="note">${icon("info", "sm")}Dashed line: where your current average pace lands by Week ${C.weeks}.</p>` : ""}
       </section>
-      <section class="card" style="--i:6">
+      <section class="card" style="--i:4">
         <div class="card-head"><div class="card-title">History</div><button type="button" id="privBtn" class="pill ${u.showWeight ? "accent" : ""}">${icon(u.showWeight ? "eye" : "lock", "sm")}${u.showWeight ? "Shared" : "Private"}</button></div>
         <ul class="list">
           ${p.entries.slice().reverse().map((e) => {
             const prev = weightAt(p.entries, e.week - 1);
             const d = prev == null ? null : e.weight - prev;
             const cls = d == null || Math.abs(d) < 0.05 ? "" : d * goalSign(u) > 0 ? "good" : "bad";
-            return `<li><div class="grow"><div style="font-weight:600">${weekLabel(e.week)}</div><div class="muted" style="font-size:12px">${shortDate(weekDate(e.week))}</div></div><span class="num" style="font-weight:600">${fmt1(e.weight)} lb</span><span class="delta ${cls}">${d == null ? "Base" : signed(d)}</span></li>`;
+            return `<li><div class="grow"><div style="font-weight:500">${weekLabel(e.week)}</div><div class="sub" style="font-size:12px">${shortDate(weekDate(e.week))}</div></div><span class="num">${fmt1(e.weight)} lb</span><span class="delta ${cls}">${d == null ? "Base" : signed(d)}</span></li>`;
           }).join("")}
         </ul>
       </section>` : ""}
+
+      ${wi.over ? "" : `<section class="card install" style="--i:5">
+        <span class="icon-btn">${icon("bell")}</span>
+        <div class="grow"><b>Never miss a weigh-in</b><p>Adds a weekly ${START.toLocaleDateString(undefined, { weekday: "long" })} 7:00 AM reminder to your phone's calendar.</p>
+        <button type="button" class="btn sm" id="calBtn" style="margin-top:10px">${icon("calendar", "sm")}Add to calendar</button></div>
+      </section>`}
     </div>`;
 
     const pb = $("#privBtn"); if (pb) pb.onclick = privacySheet;
+    const cb = $("#calBtn"); if (cb) cb.onclick = downloadReminders;
     const input = $("input[name=weight]");
+    const live = $("#wLive");
+    const ref = lastEntry;
+    const updLive = () => {
+      const v = parseFloat(input.value);
+      if (!ref || !(v > 50 && v < 700)) { live.innerHTML = ""; return; }
+      const d = v - ref.weight, good = d * goalSign(u) > 0.04, flat = Math.abs(d) < 0.05;
+      const tot = p.hasStart ? ((v - p.start) / p.start) * 100 : null;
+      live.innerHTML = `<b style="color:${flat ? "var(--dim)" : good ? "var(--accent)" : "var(--bad)"}">${flat ? "No change" : signed(d, " lb")}</b> vs ${weekLabel(ref.week).toLowerCase()}${tot != null ? ` · ${signed(tot, "%")} total` : ""}`;
+    };
+    input.oninput = updLive; updLive();
     $$("[data-step]").forEach((b) => (b.onclick = () => {
       const base = parseFloat(input.value) || parseFloat(input.placeholder) || 0;
       if (!base) return input.focus();
-      input.value = fmt1(base + parseFloat(b.dataset.step)); haptic();
+      input.value = fmt1(base + parseFloat(b.dataset.step)); haptic(); updLive();
     }));
     $("#wForm").onsubmit = async (e) => {
       e.preventDefault();
@@ -495,14 +675,49 @@
         const ok = await confirmSheet("Double-check that number", `That's <b class="num">${signed(v - lastEntry.weight, " lb")}</b> since ${weekLabel(lastEntry.week).toLowerCase()}. Save <b class="num">${fmt1(v)} lb</b>?`, "Save it");
         if (!ok) return;
       }
+      let saved = false;
       await busy($("button.primary", e.target), async () => {
-        try { await S.upsertWeighin(u.id, cw, v); await refresh(); haptic(); toast(thisEntry ? "Weigh-in updated" : "Weigh-in saved"); render(); }
+        try { await S.upsertWeighin(u.id, cw, v); await refresh(); haptic(); saved = true; render(); }
         catch (err) { toast(err.message, "err"); }
       });
+      if (saved) savedSheet(cw, v, !!thisEntry);
     };
   }
 
+  // Result card after a weigh-in is saved.
+  function savedSheet(w, v, updated) {
+    const u = state.me; if (!u) return;
+    const p = personStats(u);
+    const prev = weightAt(p.entries, w - 1);
+    const board = ranked(u.track, "all");
+    const rk = board.findIndex((x) => x.user.id === u.id);
+    const d = prev != null ? v - prev : null;
+    const good = d != null && d * goalSign(u) > 0.04;
+    const ins = insights(p);
+    let big, cap;
+    if (d == null) { big = `${fmt1(v)}<small> lb</small>`; cap = "Baseline set. Every change from here counts as a percent."; }
+    else {
+      big = `<span style="color:${Math.abs(d) < 0.05 ? "var(--ink)" : good ? "var(--accent)" : "var(--bad)"}">${Math.abs(d) < 0.05 ? "0.0" : signed(d)}<small> lb</small></span>`;
+      cap = `${signed(p.pct, "%")} total${rk >= 0 ? ` · rank ${rk + 1} of ${board.length}` : ""}`;
+    }
+    const extra = ins && ins.nextM != null && d != null ? `<p class="hint">${fmt1(ins.toNext)} lb to your ${ins.nextM}% milestone.</p>` : "";
+    return sheet({
+      title: "",
+      body: `<div class="result"><div class="badge">${icon("check")}</div><div class="eyebrow">${updated ? "Updated" : "Saved"} · ${weekLabel(w)}</div><div class="big num">${big}</div><div class="cap num">${cap}</div>${extra}</div>`,
+      actions: [{ label: "Done", kind: "primary" }],
+    });
+  }
+
   // ---------- leaderboard ----------
+  // Overall order as of week w (each person's latest weigh-in at or before w).
+  function standingsAt(track, w) {
+    return activeUsers().filter((u) => u.track === track).map((u) => {
+      const es = entriesFor(u.id); const st = es.find((e) => e.week === 0) || es[0];
+      const v = weightAt(es, w); if (!st || v == null || st.week > w) return null;
+      return { id: u.id, score: ((v - st.weight) / st.weight) * 100 * goalSign(u) };
+    }).filter(Boolean).sort((a, b) => b.score - a.score).map((r) => r.id);
+  }
+
   function renderBoard() {
     const weeks = weeksWithData();
     if (state.boardTrack == null) state.boardTrack = state.me.track;
@@ -513,32 +728,44 @@
     const maxAbs = Math.max(...rows.map((r) => Math.abs(r.pct)), 0.1);
     const podium = rows.length >= 3 ? rows.slice(0, 3) : [];
     const rest = podium.length ? rows.slice(3) : rows;
+    // Movement vs. the week before the latest weigh-in (overall view only).
+    const lw = weeks[weeks.length - 1];
+    const prevOrder = wk === "all" && lw >= 1 ? standingsAt(track, lw - 1) : null;
+    const move = (r, i) => {
+      if (!prevOrder) return "";
+      const was = prevOrder.indexOf(r.user.id);
+      if (was < 0) return `<div class="mv s">new</div>`;
+      const d = was - i;
+      return d > 0 ? `<div class="mv u">${icon("caretUp", "xs")}${d}</div>` : d < 0 ? `<div class="mv d">${icon("caretDown", "xs")}${-d}</div>` : `<div class="mv s">–</div>`;
+    };
     const wtag = (u) => { const ps = personStats(u); return canSeeWeight(u) && ps.hasStart ? `<span class="wt num">${fmt1(ps.latest)} lb</span>` : `<span class="wt" aria-label="Weight private">${icon("lock", "sm")}</span>`; };
-    const row = (r, i) => `<div class="rank-row tap ${r.user.id === state.me.id ? "me" : ""}" data-person="${r.user.id}" role="button" tabindex="0">
-        <span class="rk">${String(i + 1).padStart(2, "0")}</span>${avatar(r.user)}
+    const row = (r, i, k) => `<div class="rank-row tap ${r.user.id === state.me.id ? "me" : ""}" style="--i:${k}" data-person="${r.user.id}" role="button" tabindex="0">
+        <div class="rk num">${i + 1}${move(r, i)}</div>${avatar(r.user)}
         <div style="min-width:0"><div class="nm-row"><span class="nm">${esc(r.user.name)}</span>${wtag(r.user)}</div><div class="meter"><i class="${r.score < 0 && Math.abs(r.pct) >= 0.05 ? "neg" : ""}" style="width:${Math.max(4, (Math.abs(r.pct) / maxAbs) * 100)}%"></i></div></div>
         <div class="v"><b class="num ${tone(r.score, r.pct)}">${signed(r.pct, "%")}</b><small class="num">${signed(r.change, " lb")}</small></div>
       </div>`;
     const pod = (r, place, i) => r ? `<div class="pod tap p${place}" style="--i:${i}" data-person="${r.user.id}" role="button" tabindex="0">${avatar(r.user, place === 1 ? "lg" : "")}<div class="nm">${esc(r.user.name)}</div><div class="pc num ${tone(r.score, r.pct)}">${signed(r.pct, "%")}</div><div class="base">${place}</div></div>` : "";
+    const me = rows.findIndex((r) => r.user.id === state.me.id);
 
     $app.innerHTML = `<div class="stack">
-      <section class="card" style="--i:0">
+      <div class="sech" style="--i:0;margin-top:4px"><h2>Ranks</h2><p>${wk === "all" ? "Overall standings" : weekLabel(wk) + " results"}${me >= 0 && track === state.me.track ? ` · you are ${me + 1} of ${rows.length}` : ""}</p></div>
+      <section class="card" style="--i:1">
         <div class="seg" data-pos="${track === "gain" ? 1 : 0}"><span class="thumb"></span>
           <button data-track="lose" class="${track === "lose" ? "on" : ""}">${icon("down", "sm")}Lose</button>
           <button data-track="gain" class="${track === "gain" ? "on" : ""}">${icon("up", "sm")}Gain</button>
         </div>
         <div class="chips">
-          ${weeks.slice().reverse().map((w) => `<button class="chip ${wk === w ? "on" : ""}" data-week="${w}">Week ${w}</button>`).join("")}
           <button class="chip ${wk === "all" ? "on" : ""}" data-week="all">Overall</button>
+          ${weeks.slice().reverse().map((w) => `<button class="chip ${wk === w ? "on" : ""}" data-week="${w}">Week ${w}</button>`).join("")}
         </div>
       </section>
-      <section class="card" style="--i:1">
-        <div class="card-head"><div class="card-title">${wk === "all" ? "Overall standings" : weekLabel(wk) + " results"}</div><span class="eyebrow">${rows.length} ranked</span></div>
+      <section class="card glow" style="--i:2">
+        <div class="card-head"><div class="card-title">${icon("trophy")}${wk === "all" ? "Since the start" : weekLabel(wk)}</div><span class="eyebrow">${rows.length} ranked</span></div>
         ${rows.length ? `
           ${podium.length ? `<div class="podium">${pod(podium[1], 2, 1)}${pod(podium[0], 1, 0)}${pod(podium[2], 3, 2)}</div>` : ""}
-          ${rest.length ? `<div style="margin-top:${podium.length ? 16 : 0}px">${rest.map((r) => row(r, rows.indexOf(r))).join("")}</div>` : ""}
+          ${rest.length ? `<div style="margin-top:${podium.length ? 16 : 0}px">${rest.map((r, k) => row(r, rows.indexOf(r), k)).join("")}</div>` : ""}
         ` : `<div class="empty"><span class="icon-btn">${icon("trophy")}</span>${wk === "all" ? "Rankings appear once starting weights are in." : "No weigh-ins for this week yet."}</div>`}
-        <p class="note">${icon("info", "sm")}Tap anyone for their profile. Ranked by % ${track === "gain" ? "gained" : "lost"}${wk === "all" ? " since the start" : " vs. the previous weigh-in"}, so every body size competes evenly.</p>
+        <p class="note">${icon("info", "sm")}<span>Tap anyone for their profile. Ranked by % ${track === "gain" ? "gained" : "lost"}${wk === "all" ? " since the start" : " vs. the previous weigh-in"}, so every body size competes evenly.${prevOrder ? ` Arrows show movement since ${weekLabel(lw - 1).toLowerCase()}.` : ""}</span></p>
       </section>
     </div>`;
     $$("[data-person]").forEach((b) => (b.onclick = () => { haptic(); personSheet(userById(b.dataset.person)); }));
@@ -552,30 +779,64 @@
     const L = groupStats("lose"), G = groupStats("gain");
     const before = today() < START;
     const daysLeft = Math.max(0, Math.ceil((weekDate(C.weeks) - today()) / DAY));
+    const everyone = activeUsers();
+    const loggedNow = everyone.filter((u) => entriesFor(u.id).some((e) => e.week === cw)).length;
+    const combinedLbs = Math.max(L.totalLbs, 0) + Math.max(G.totalLbs, 0);
     const block = (g, track, i) => `
-      <section class="card ${track === "gain" ? "gain-scope" : ""}" style="--i:${i}${track === "gain" ? ";--accent:var(--gain)" : ";--accent:var(--lose)"}">
+      <section class="card glow scope-${track}" style="--i:${i};--c:var(--accent)">
         <div class="card-head">
           <div class="track-tag card-title"><span class="sw" style="background:var(--accent)"></span>${trackName(track)} track</div>
           <span class="eyebrow">${g.count} ${g.count === 1 ? "member" : "members"}</span>
         </div>
-        <div class="tiles">
-          <div class="tile"><div class="eyebrow">Total</div><b class="num up">${fmt1(Math.max(g.totalLbs, 0))}<small>lb</small></b></div>
-          <div class="tile"><div class="eyebrow">Avg</div><b class="num">${fmt1(g.avgPct)}<small>%</small></b></div>
-          <div class="tile"><div class="eyebrow">Logged</div><b class="num">${g.loggedThisWeek}<small>/${g.count}</small></b></div>
+        <div class="big num" style="position:relative;z-index:1">${fmt1(Math.max(g.totalLbs, 0))} <span>lb ${track === "gain" ? "gained" : "lost"} together</span></div>
+        <div class="kv" style="margin:14px 0 16px">
+          <div><div class="k">Avg change</div><div class="v num">${fmt1(g.avgPct)}%</div></div>
+          <div><div class="k">Logged</div><div class="v num">${g.loggedThisWeek} <span class="muted" style="font-weight:400">of ${g.count}</span></div></div>
+          <div><div class="k">Per person</div><div class="v num">${g.people.length ? fmt1(Math.max(g.totalLbs, 0) / g.people.length) : "0.0"} lb</div></div>
         </div>
-        <div class="eyebrow" style="margin:18px 0 8px">Avg % ${track === "gain" ? "gained" : "lost"} by week</div>
+        <div class="eyebrow" style="margin-bottom:6px;position:relative;z-index:1">Avg % ${track === "gain" ? "gained" : "lost"} by week</div>
         ${areaChart(g.series, { unit: "%", id: "g" + track, height: 130 })}
       </section>`;
-    const missing = activeUsers().filter((u) => !entriesFor(u.id).some((e) => e.week === cw));
+    // Attendance weave: one dot per person per week. Filled = logged, colored by direction for their track.
+    const cols = Array.from({ length: C.weeks + 1 }, (_, i) => i);
+    let k = 0;
+    const weaveRows = everyone.slice().sort((a, b) => a.name.localeCompare(b.name)).map((u) => {
+      const es = entriesFor(u.id);
+      const cells = cols.map((w) => {
+        k++;
+        if (w > cw) return `<td><span class="d fut"></span></td>`;
+        const e = es.find((x) => x.week === w);
+        if (!e) return `<td><span class="d miss" style="--k:${k}" title="${esc(u.name)}: no weigh-in ${weekLabel(w)}"></span></td>`;
+        const prev = weightAt(es, w - 1);
+        const d = prev == null ? null : (e.weight - prev) * goalSign(u);
+        const cls = d == null || Math.abs(d) < 0.05 ? "flat" : d > 0 ? "" : "away";
+        return `<td><span class="d ok ${cls}" style="--k:${k}" title="${esc(u.name)}: logged ${weekLabel(w)}"></span></td>`;
+      }).join("");
+      return `<tr class="scope-${u.track}"><td class="nm">${esc(u.name.split(/\s+/)[0])}</td>${cells}</tr>`;
+    }).join("");
+    const missing = everyone.filter((u) => !entriesFor(u.id).some((e) => e.week === cw));
     $app.innerHTML = `<div class="stack">
-      <section class="card" style="--i:0">
-        <div class="row between"><div><div class="eyebrow">${before ? "Pre-season" : "Season progress"}</div><div class="card-title" style="font-size:22px;margin-top:6px">${cw === 0 ? "Starting weigh-in" : weekLabel(cw)} <span class="muted" style="font-weight:500">/ ${C.weeks}</span></div></div>
-          <div style="text-align:right"><div class="eyebrow">${before ? "Starts" : "Days left"}</div><div class="card-title num" style="font-size:22px;margin-top:6px">${before ? shortDate(START) : daysLeft}</div></div></div>
-        <div class="progress"><i style="width:${(cw / C.weeks) * 100}%"></i></div>
+      <div class="sech" style="--i:0;margin-top:4px"><h2>Group</h2><p>${everyone.length} in the challenge</p></div>
+      <section class="card lit glow" style="--i:1;--c:var(--sky)">
+        <div class="row between" style="position:relative;z-index:1;align-items:flex-end">
+          <div><div class="eyebrow">${before ? "Pre-season" : "Season progress"}</div><div class="big num" style="margin-top:4px">${cw === 0 ? "Start" : "Week " + cw} <span>of ${C.weeks}</span></div></div>
+          <div style="text-align:right"><div class="eyebrow">${before ? "Starts" : "Days left"}</div><div class="big num" style="margin-top:4px;font-size:28px">${before ? shortDate(START) : daysLeft}</div></div>
+        </div>
+        <div class="progress"><i style="width:${Math.max(2, (cw / C.weeks) * 100)}%"></i></div>
+        <div class="kv" style="margin-top:16px">
+          <div><div class="k">Moved together</div><div class="v num">${fmt1(combinedLbs)} lb</div></div>
+          <div><div class="k">Weighed in</div><div class="v num">${loggedNow} <span class="muted" style="font-weight:400">of ${everyone.length}</span></div></div>
+          <div><div class="k">Next weigh-in</div><div class="v num">${shortDate(weekDate(Math.min(C.weeks, loggedNow === everyone.length && everyone.length ? cw + 1 : cw)))}</div></div>
+        </div>
       </section>
-      ${block(L, "lose", 1)}
-      ${G.count ? block(G, "gain", 2) : ""}
-      ${missing.length ? `<section class="card" style="--i:3"><div class="card-head"><div class="card-title">Still to weigh in</div><span class="pill warn"><span class="dot"></span>${missing.length}</span></div><div class="av-stack">${missing.map((u) => `<span class="av-tag">${avatar(u, "sm")}${esc(u.name)}</span>`).join("")}</div></section>` : `<section class="card" style="--i:3"><div class="row">${icon("check")}<span>Everyone has weighed in for ${cw === 0 ? "the start" : weekLabel(cw).toLowerCase()}.</span></div></section>`}
+      ${block(L, "lose", 2)}
+      ${G.count ? block(G, "gain", 3) : ""}
+      ${everyone.length ? `<section class="card" style="--i:4">
+        <div class="card-head"><div class="card-title">${icon("calendar")}Attendance</div><span class="eyebrow">Start to Week ${C.weeks}</span></div>
+        <div class="weave"><table><tr><th></th>${cols.map((w) => `<th class="${w === cw ? "cur" : ""}">${w === 0 ? "S" : w}</th>`).join("")}</tr>${weaveRows}</table></div>
+        <div class="legend"><span><i style="background:var(--mint)"></i>Moved toward goal</span><span><i style="background:color-mix(in srgb,var(--mint) 45%,transparent)"></i>Held or baseline</span><span><i style="background:var(--bad)"></i>Moved away</span><span><i style="border:1.5px solid var(--line2)"></i>Missed</span></div>
+      </section>` : ""}
+      ${missing.length ? `<section class="card" style="--i:5"><div class="card-head"><div class="card-title">Still to weigh in</div><span class="pill warn"><span class="dot"></span>${missing.length}</span></div><div class="av-stack">${missing.map((u) => `<span class="av-tag">${avatar(u, "sm")}${esc(u.name)}</span>`).join("")}</div></section>` : everyone.length ? `<section class="card" style="--i:5"><div class="row" style="color:var(--accent)">${icon("check")}<span style="color:var(--ink)">Everyone has weighed in for ${cw === 0 ? "the start" : weekLabel(cw).toLowerCase()}.</span></div></section>` : ""}
     </div>`;
   }
 
@@ -587,27 +848,28 @@
     const others = activeUsers().filter((u) => u.id !== state.me.id);
     const feed = state.shouts.slice().sort((a, b) => b.at.localeCompare(a.at));
     $app.innerHTML = `<div class="stack">
-      ${hls.length ? `<section class="card" style="--i:0"><div class="card-head"><div class="card-title">${weekLabel(latest)} highlights</div><span class="pill accent">${icon("sparkle", "sm")}Auto</span></div>
+      <div class="sech" style="--i:0;margin-top:4px"><h2>Feed</h2><p>Shout-outs, trash talk and weekly highlights</p></div>
+      ${hls.length ? `<section class="card glow" style="--i:1;--c:var(--gold)"><div class="card-head"><div class="card-title">${icon("sparkle")}${weekLabel(latest)} highlights</div><span class="pill accent">Auto</span></div>
         ${hls.map((h) => `<div class="hl"><span class="ic ${h.tone}">${icon(h.icon)}</span><div><div class="t">${h.title}</div><div class="s num">${h.sub}</div></div></div>`).join("")}</section>` : ""}
-      <form id="shForm" class="card composer" style="--i:1">
+      <form id="shForm" class="card lit composer" style="--i:2">
         <div class="row">${avatar(state.me)}<div class="grow"><select class="input" name="to" aria-label="Recipient"><option value="">Shout-out to everyone</option>${others.map((u) => `<option value="${u.id}">Shout-out to ${esc(u.name)}</option>`).join("")}</select></div></div>
         <textarea class="input" name="text" maxlength="280" rows="2" placeholder="Give someone credit for their week…" required></textarea>
-        <div class="row between"><span class="dim num" style="font-size:12px" id="cc">0/280</span><button class="btn primary sm" style="height:40px;padding:0 16px">${icon("send", "sm")}Post</button></div>
+        <div class="cbar"><span class="dim num" style="font-size:12.5px" id="cc">0 / 280</span><button class="btn primary sm">${icon("send", "sm")}Post</button></div>
       </form>
-      <section class="card" style="--i:2">
-        <div class="card-head"><div class="card-title">Shout-outs</div><span class="eyebrow">${feed.length}</span></div>
-        ${feed.length ? feed.map((s) => {
+      <section class="card" style="--i:3">
+        <div class="card-head"><div class="card-title">${icon("feed")}Shout-outs</div><span class="eyebrow">${feed.length}</span></div>
+        ${feed.length ? feed.map((s, i) => {
           const f = userById(s.fromId), t = userById(s.toId);
-          return `<article class="post">${avatar(f)}<div style="min-width:0">
+          return `<article class="post" style="--i:${Math.min(i, 8)}">${avatar(f)}<div style="min-width:0">
             <div class="meta"><b>${esc(f ? f.name : "Former member")}</b>${t ? `${icon("chevron", "sm")}<b>${esc(t.name)}</b>` : ""}<span class="dim">· ${ago(s.at)}</span></div>
             <div class="body">${esc(s.text)}</div>
-            <div class="reacts">${REACTIONS.map((r) => { const l = (s.reactions || {})[r.key] || []; return `<button class="react ${l.includes(state.me.id) ? "on" : ""}" data-sh="${s.id}" data-e="${r.key}" aria-label="${r.label}">${icon(r.icon)}${l.length ? `<span class="num">${l.length}</span>` : ""}</button>`; }).join("")}</div>
+            <div class="reacts">${REACTIONS.map((r) => { const l = (s.reactions || {})[r.key] || []; return `<button class="react ${l.includes(state.me.id) ? "on" : ""}" data-sh="${s.id}" data-e="${r.key}" aria-label="${r.label}">${icon(r.icon)}<span>${r.label}</span>${l.length ? `<span class="num">${l.length}</span>` : ""}</button>`; }).join("")}</div>
           </div></article>`;
         }).join("") : `<div class="empty"><span class="icon-btn">${icon("feed")}</span>No shout-outs yet. Start the trash talk.</div>`}
       </section>
     </div>`;
     const ta = $("textarea[name=text]");
-    ta.oninput = () => ($("#cc").textContent = ta.value.length + "/280");
+    ta.oninput = () => ($("#cc").textContent = ta.value.length + " / 280");
     $("#shForm").onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
