@@ -23,9 +23,13 @@ create table if not exists gw_weighins (
   user_id uuid not null references gw_participants (id) on delete cascade,
   week int not null check (week >= 0),
   weight numeric(6, 1) not null check (weight between 50 and 700),
-  at timestamptz not null default now(),
-  unique (user_id, week)
+  at timestamptz not null default now()
 );
+-- People can weigh in as often as they like. Week 0 holds one row (the
+-- baseline); later weeks can hold many, and the latest in a week is that
+-- week's result. The old one-row-per-week rule is dropped here.
+alter table gw_weighins drop constraint if exists gw_weighins_user_id_week_key;
+create index if not exists gw_weighins_user_week_at on gw_weighins (user_id, week, at);
 
 create table if not exists gw_shouts (
   id uuid primary key default gen_random_uuid(),
@@ -84,12 +88,37 @@ begin
   return gw_snapshot();
 end $$;
 
-create or replace function gw_weighin(p_uid uuid, p_hash text, p_week int, p_weight numeric) returns void
+-- Log a weight. Week 0 is the baseline: saving again corrects it in place.
+-- Later weeks add a new row, unless p_replace names one of your own rows in
+-- the same week (used to fix a same-day typo).
+create or replace function gw_log_weight(p_uid uuid, p_hash text, p_week int, p_weight numeric, p_replace uuid default null) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if not gw_auth(p_uid, p_hash) then raise exception 'Please log in again'; end if;
-  insert into gw_weighins (user_id, week, weight) values (p_uid, p_week, p_weight)
-  on conflict (user_id, week) do update set weight = excluded.weight, at = now();
+  if p_week = 0 then
+    update gw_weighins set weight = p_weight, at = now() where user_id = p_uid and week = 0;
+    if not found then insert into gw_weighins (user_id, week, weight) values (p_uid, 0, p_weight); end if;
+  elsif p_replace is not null then
+    update gw_weighins set weight = p_weight, at = now() where id = p_replace and user_id = p_uid and week = p_week;
+    if not found then insert into gw_weighins (user_id, week, weight) values (p_uid, p_week, p_weight); end if;
+  else
+    insert into gw_weighins (user_id, week, weight) values (p_uid, p_week, p_weight);
+  end if;
+end $$;
+
+-- Older app versions still call this; same behavior as gw_log_weight.
+create or replace function gw_weighin(p_uid uuid, p_hash text, p_week int, p_weight numeric) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform gw_log_weight(p_uid, p_hash, p_week, p_weight, null);
+end $$;
+
+-- Remove one of your own weigh-ins (not the baseline; the commissioner fixes that).
+create or replace function gw_delete_weight(p_uid uuid, p_hash text, p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not gw_auth(p_uid, p_hash) then raise exception 'Please log in again'; end if;
+  delete from gw_weighins where id = p_id and user_id = p_uid and week > 0;
 end $$;
 
 create or replace function gw_set_pin(p_uid uuid, p_hash text, p_new text) returns void
@@ -164,9 +193,16 @@ begin
       show_weight = coalesce((p_args ->> 'showWeight')::boolean, show_weight)
     where id = (p_args ->> 'id')::uuid;
   when 'upsert_weighin' then
-    insert into gw_weighins (user_id, week, weight)
-    values ((p_args ->> 'userId')::uuid, (p_args ->> 'week')::int, (p_args ->> 'weight')::numeric)
-    on conflict (user_id, week) do update set weight = excluded.weight, at = now();
+    -- With an id: fix that row. Without: add a row (week 0 replaces the baseline).
+    if p_args ? 'id' then
+      update gw_weighins set weight = (p_args ->> 'weight')::numeric where id = (p_args ->> 'id')::uuid;
+    else
+      if (p_args ->> 'week')::int = 0 then
+        delete from gw_weighins where user_id = (p_args ->> 'userId')::uuid and week = 0;
+      end if;
+      insert into gw_weighins (user_id, week, weight, at)
+      values ((p_args ->> 'userId')::uuid, (p_args ->> 'week')::int, (p_args ->> 'weight')::numeric, coalesce((p_args ->> 'at')::timestamptz, now()));
+    end if;
   when 'delete_weighin' then delete from gw_weighins where id = (p_args ->> 'id')::uuid;
   when 'delete_shout' then delete from gw_shouts where id = (p_args ->> 'id')::uuid;
   when 'export' then
@@ -190,6 +226,7 @@ begin
 end $$;
 
 grant execute on function gw_login(text, text), gw_data(uuid, text), gw_weighin(uuid, text, int, numeric),
+  gw_log_weight(uuid, text, int, numeric, uuid), gw_delete_weight(uuid, text, uuid),
   gw_set_pin(uuid, text, text), gw_set_privacy(uuid, text, boolean), gw_shout(uuid, text, uuid, text), gw_react(uuid, text, uuid, text),
   gw_admin_has(), gw_admin_set(text), gw_admin(text, text, jsonb) to anon, authenticated;
 

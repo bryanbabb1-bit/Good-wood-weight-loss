@@ -38,15 +38,22 @@
     }
 
     async listWeighins() { return this.load().weighins; }
-    async upsertWeighin(userId, week, weight) {
+    // Week 0 keeps one row (the baseline). Later weeks add a row per weigh-in.
+    // opts.id: fix that row in place. opts.at: timestamp for back-filled rows.
+    async upsertWeighin(userId, week, weight, opts = {}) {
       const d = this.load();
-      let w = d.weighins.find((x) => x.userId === userId && x.week === week);
-      if (w) { w.weight = weight; w.at = new Date().toISOString(); }
-      else { w = { id: uid(), userId, week, weight, at: new Date().toISOString() }; d.weighins.push(w); }
+      const now = new Date().toISOString();
+      let w = opts.id ? d.weighins.find((x) => x.id === opts.id && x.userId === userId)
+        : week === 0 ? d.weighins.find((x) => x.userId === userId && x.week === 0) : null;
+      if (w) { w.weight = weight; if (!opts.keepTime) w.at = opts.at || now; }
+      else { w = { id: uid(), userId, week, weight, at: opts.at || now }; d.weighins.push(w); }
       this.save(d); return w;
     }
     async deleteWeighin(id) {
       const d = this.load(); d.weighins = d.weighins.filter((x) => x.id !== id); this.save(d);
+    }
+    async deleteMyWeighin(userId, id) {
+      const d = this.load(); d.weighins = d.weighins.filter((x) => !(x.id === id && x.userId === userId && x.week > 0)); this.save(d);
     }
 
     async listShouts() { return this.load().shouts; }
@@ -148,11 +155,17 @@
       if (this.adminHash) return this.admin("update_user", { id, showWeight: !!show });
       return this.me("gw_set_privacy", { p_show: !!show });
     }
-    async upsertWeighin(userId, week, weight) {
-      if (this.adminHash) return this.admin("upsert_weighin", { userId, week, weight });
-      return this.me("gw_weighin", { p_week: week, p_weight: weight });
+    async upsertWeighin(userId, week, weight, opts = {}) {
+      if (this.adminHash) {
+        const args = { userId, week, weight };
+        if (opts.id) args.id = opts.id;
+        if (opts.at) args.at = opts.at;
+        return this.admin("upsert_weighin", args);
+      }
+      return this.me("gw_log_weight", { p_week: week, p_weight: weight, p_replace: opts.id || null });
     }
     async deleteWeighin(id) { return this.admin("delete_weighin", { id }); }
+    async deleteMyWeighin(userId, id) { return this.me("gw_delete_weight", { p_id: id }); }
     async addShout(fromId, toId, text) { return this.me("gw_shout", { p_to: toId, p_text: text }); }
     async react(shoutId, userId, emoji) { return this.me("gw_react", { p_shout: shoutId, p_emoji: emoji }); }
     async deleteShout(id) { return this.admin("delete_shout", { id }); }

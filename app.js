@@ -89,11 +89,17 @@
   // Testing: add ?today=2026-12-21 to the URL to pretend it's another date.
   const TODAY_OVERRIDE = new URLSearchParams(location.search).get("today");
   const today = () => (TODAY_OVERRIDE ? new Date(TODAY_OVERRIDE + "T12:00:00") : new Date());
-  function currentWeek(now = today()) {
-    const days = Math.floor((now - START) / DAY);
-    if (days < 0) return 0;
-    return Math.min(C.weeks, Math.floor(days / 7));
-  }
+  // Day 0 is the start date (baseline). Week N covers the 7 days that end on
+  // its weigh-in day, weekDate(N): days 1-7 are Week 1, 8-14 Week 2, and so on.
+  // Any weigh-in inside that window counts toward the week; the latest one is
+  // the week's result.
+  const midnight = (d) => { const t = new Date(d); t.setHours(0, 0, 0, 0); return t; };
+  const dayIndex = (d) => Math.round((midnight(d) - START) / DAY);
+  const weekOfDay = (n) => (n <= 0 ? 0 : Math.ceil(n / 7));
+  function currentWeek(now = today()) { return Math.min(C.weeks, weekOfDay(dayIndex(now))); }
+  const seasonClosed = (now = today()) => dayIndex(now) > C.weeks * 7;
+  const sameDay = (a, b) => midnight(a).getTime() === midnight(b).getTime();
+  const entryDate = (e) => (e.week === 0 ? "Start" : new Date(e.at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }));
 
   function toast(msg, kind = "ok") {
     const t = $("#toast");
@@ -144,32 +150,54 @@
   const activeUsers = () => state.users.filter((u) => u.active !== false);
 
   // ---------- stats ----------
-  const entriesFor = (userId) => state.weighins.filter((w) => w.userId === userId).sort((a, b) => a.week - b.week);
+  // Every weigh-in counts. Entries are in time order; the baseline is the
+  // week-0 entry (or the first one, for someone who joined late), and the
+  // latest entry is where they stand now.
+  const byTime = (a, b) => a.week - b.week || String(a.at || "").localeCompare(String(b.at || ""));
+  const entriesFor = (userId) => state.weighins.filter((w) => w.userId === userId).sort(byTime);
   function weightAt(entries, w) { let v = null; for (const e of entries) { if (e.week <= w) v = e.weight; else break; } return v; }
+  const lastInWeek = (es, w) => { let r = null; for (const e of es) if (e.week === w) r = e; return r; };
+  const baselineOf = (es) => es.filter((e) => e.week === 0).pop() || es[0] || null;
   const goalSign = (u) => (u.track === "gain" ? 1 : -1);
+  // Chart position in weeks: the baseline sits at 0, others by their date, kept inside their week.
+  function xOf(e) {
+    if (e.week === 0) return 0;
+    const x = e.at ? dayIndex(new Date(e.at)) / 7 : e.week;
+    return Math.max(e.week - 6 / 7, Math.min(e.week, x));
+  }
 
   function personStats(u) {
     const es = entriesFor(u.id);
-    const start = es.find((e) => e.week === 0) || es[0];
-    if (!start) return { user: u, entries: es, hasStart: false };
+    const base = baselineOf(es);
+    if (!base) return { user: u, entries: es, hasStart: false };
+    const g = goalSign(u);
     const latest = es[es.length - 1];
-    const change = latest.weight - start.weight;
-    const pct = (change / start.weight) * 100;
+    const prior = es.length > 1 ? es[es.length - 2] : null;
+    const change = latest.weight - base.weight;
+    const pct = (change / base.weight) * 100;
     const logged = new Set(es.map((e) => e.week));
     let streak = 0;
     const cw = currentWeek();
     for (let w = cw; w >= 0; w--) { if (logged.has(w)) streak++; else if (w !== cw) break; }
-    return { user: u, entries: es, hasStart: true, start: start.weight, latest: latest.weight, latestWeek: latest.week, change, pct, score: pct * goalSign(u), lbsScore: change * goalSign(u), streak };
+    return {
+      user: u, entries: es, hasStart: true, base, start: base.weight, latestEntry: latest, latest: latest.weight, latestWeek: latest.week,
+      change, pct, score: pct * g, lbsScore: change * g, streak,
+      // Most recent single step (latest vs. the weigh-in before it), in goal direction.
+      step: prior ? (latest.weight - prior.weight) * g : null,
+    };
   }
 
+  // A week's result: the latest weigh-in in the week vs. where they stood before it.
   function weekStats(u, w) {
     const es = entriesFor(u.id);
-    const cur = es.find((e) => e.week === w);
-    const prev = weightAt(es, w - 1);
-    if (!cur || prev == null) return null;
+    const cur = lastInWeek(es, w);
+    if (!cur) return null;
+    let prev = weightAt(es, w - 1);
+    if (prev == null) { const b = baselineOf(es); if (b && b !== cur && b.week === w) prev = b.weight; }
+    if (prev == null) return null;
     const change = cur.weight - prev;
     const pct = (change / prev) * 100;
-    return { user: u, change, pct, score: pct * goalSign(u), lbsScore: change * goalSign(u) };
+    return { user: u, change, pct, score: pct * goalSign(u), lbsScore: change * goalSign(u), count: es.filter((e) => e.week === w).length };
   }
 
   const weeksWithData = () => [...new Set(state.weighins.map((w) => w.week))].filter((w) => w > 0).sort((a, b) => a - b);
@@ -206,15 +234,21 @@
     }
     for (const u of activeUsers()) {
       const es = entriesFor(u.id);
-      const start = (es.find((e) => e.week === 0) || es[0] || {}).weight;
-      const now = es.find((e) => e.week === w);
-      const before = weightAt(es, w - 1);
-      if (!start || !now || before == null) continue;
+      const base = baselineOf(es);
+      const now = lastInWeek(es, w);
+      if (!base || !now || now === base) continue;
       const g = goalSign(u);
-      const pNow = ((now.weight - start) / start) * 100 * g;
-      const pBefore = ((before - start) / start) * 100 * g;
-      const hit = C.milestones.filter((m) => pBefore < m && pNow >= m).pop();
+      const score = (e) => ((e.weight - base.weight) / base.weight) * 100 * g;
+      // Best point reached before this week, so a dip and recovery doesn't re-award a milestone.
+      const best = Math.max(0, ...es.filter((e) => e.week < w).map(score));
+      const hit = C.milestones.filter((m) => best < m && score(now) >= m).pop();
       if (hit) out.push({ icon: "target", tone: "gold", title: `<b>${esc(u.name)}</b> crossed ${hit}% ${u.track === "gain" ? "gained" : "lost"}`, sub: "Milestone unlocked" });
+    }
+    // Comebacks: moved away from their goal last week, back toward it this week.
+    const back = activeUsers().filter((u) => { const a = weekStats(u, w), b = weekStats(u, w - 1); return a && b && b.lbsScore < -0.05 && a.lbsScore > 0.05; });
+    if (back.length) {
+      const first = (u) => esc(u.name.split(/\s+/)[0]);
+      out.push({ icon: "up", tone: "", title: `${back.length <= 3 ? back.map((u) => `<b>${first(u)}</b>`).join(", ") : `<b>${back.length} members</b>`} bounced back`, sub: "Back on track after a tough week" });
     }
     const perfect = activeUsers().filter((u) => { const wk = new Set(entriesFor(u.id).map((e) => e.week)); for (let i = 0; i <= w; i++) if (!wk.has(i)) return false; return true; });
     if (perfect.length && w >= 2) {
@@ -227,14 +261,17 @@
 
   // ---------- charts ----------
   // points: values by week index (null = gap). proj: optional value at index projI, drawn dashed from the last point.
-  function areaChart(points, { unit = "", height = 150, id = "c", proj = null, projI = null } = {}) {
-    const pts = points.map((v, i) => ({ i, v })).filter((p) => p.v != null);
+  // points can also be [{ i, v }] with fractional i (one per weigh-in); span sets the x range.
+  // goal (+1/-1): steps that move away from the goal get a hollow marker, so a bad day reads honestly but quietly.
+  function areaChart(points, { unit = "", height = 150, id = "c", proj = null, projI = null, span = null, goal = 0 } = {}) {
+    const xy = points.some((p) => p && typeof p === "object");
+    const pts = xy ? points.filter((p) => p && p.v != null).sort((a, b) => a.i - b.i) : points.map((v, i) => ({ i, v })).filter((p) => p.v != null);
     if (pts.length < 2) return `<div class="empty"><span class="icon-btn">${icon("up")}</span>The trend line appears after the second weigh-in.</div>`;
     const W = 340, H = height, L = 34, R = 12, T = 20, B = 22;
     const vs = pts.map((p) => p.v).concat(proj != null ? [proj] : []);
     let lo = Math.min(...vs), hi = Math.max(...vs);
     const pad = Math.max((hi - lo) * 0.15, 0.5); lo -= pad; hi += pad;
-    const maxI = Math.max(points.length - 1, projI || 0, 1);
+    const maxI = Math.max(span != null ? span : xy ? 0 : points.length - 1, pts[pts.length - 1].i, projI || 0, 1);
     const x = (i) => L + (i / maxI) * (W - L - R);
     const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
     let len = 0;
@@ -242,7 +279,7 @@
     const line = pts.map((p, k) => (k ? "L" : "M") + x(p.i).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
     const area = line + ` L${x(pts[pts.length - 1].i).toFixed(1)} ${H - B} L${x(pts[0].i).toFixed(1)} ${H - B} Z`;
     const grid = [0, 0.5, 1].map((f) => lo + (hi - lo) * f);
-    const n = maxI + 1, step = Math.ceil(n / 7);
+    const n = Math.floor(maxI) + 1, step = Math.ceil(n / 7);
     const last = pts[pts.length - 1];
     const projPath = proj != null && projI > last.i ? `<path d="M${x(last.i).toFixed(1)} ${y(last.v).toFixed(1)} L${x(projI).toFixed(1)} ${y(proj).toFixed(1)}" class="proj"/><circle cx="${x(projI)}" cy="${y(proj)}" r="3" fill="none" stroke="var(--accent)" stroke-width="1.5" opacity=".7"/>` : "";
     return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Trend chart">
@@ -253,7 +290,7 @@
       ${projPath}
       <path d="${line}" class="line" style="--len:${Math.ceil(len) + 2}"/>
       <circle cx="${x(last.i)}" cy="${y(last.v)}" r="5" class="halo"/>
-      ${pts.map((p) => `<circle cx="${x(p.i)}" cy="${y(p.v)}" r="${p === last ? 4.5 : 3}" class="pt ${p === last ? "last" : ""}"/>`).join("")}
+      ${pts.map((p, k) => { const away = goal && k && (p.v - pts[k - 1].v) * goal < -0.05; return `<circle cx="${x(p.i)}" cy="${y(p.v)}" r="${p === last ? 4.5 : 3}" class="pt ${p === last ? "last" : ""} ${away ? "away" : ""}"/>`; }).join("")}
       <text x="${Math.min(Math.max(x(last.i), L + 20), W - R - 4)}" y="${Math.max(y(last.v) - 13, 11)}" class="val" text-anchor="${x(last.i) > W - 60 ? "end" : "middle"}">${fmt1(last.v)}${unit}</text>
     </svg>`;
   }
@@ -314,8 +351,7 @@
     const p2 = (n) => String(n).padStart(2, "0");
     const stamp = (dt, h, m = 0) => `${dt.getFullYear()}${p2(dt.getMonth() + 1)}${p2(dt.getDate())}T${p2(h)}${p2(m)}00`;
     const cw = currentWeek();
-    const loggedNow = state.me && entriesFor(state.me.id).some((e) => e.week === cw);
-    const firstWeek = today() < START ? 0 : Math.min(C.weeks, cw + (loggedNow ? 1 : 0));
+    const firstWeek = today() < START ? 0 : cw;
     const first = weekDate(firstWeek);
     const count = Math.max(1, C.weeks - firstWeek + 1);
     const url = location.href.split(/[?#]/)[0];
@@ -354,16 +390,16 @@
   }
 
   // Weigh-in timing for the signed-in person.
+  // The current week closes on its weigh-in day; any weigh-in before then counts toward it.
   function weighInfo() {
     const cw = currentWeek();
     const before = today() < START;
-    const logged = !!state.me && entriesFor(state.me.id).some((e) => e.week === cw);
-    const over = cw >= C.weeks && logged;
-    const nextW = logged ? cw + 1 : cw;
-    const next = weekDate(nextW);
-    const t0 = new Date(today()); t0.setHours(0, 0, 0, 0);
-    const days = Math.round((next - t0) / DAY);
-    return { cw, before, logged, over, nextW, next, days };
+    const count = state.me ? entriesFor(state.me.id).filter((e) => e.week === cw).length : 0;
+    const logged = count > 0;
+    const over = seasonClosed();
+    const next = weekDate(cw);
+    const days = Math.round((next - midnight(today())) / DAY);
+    return { cw, before, logged, count, over, next, days };
   }
   const dayWord = (n) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
   const longDate = (d) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -371,9 +407,10 @@
   function statusPill() {
     const w = weighInfo();
     if (w.before) { const n = Math.max(0, Math.ceil((START - today()) / DAY)); return `<span class="status"><i></i>Starts ${n <= 1 ? "tomorrow" : "in " + n + " days"}</span>`; }
-    if (w.over) return `<span class="status live"><i></i>Final week in</span>`;
-    if (!w.logged) return `<span class="status due"><i></i>Weigh-in open</span>`;
-    return `<span class="status live"><i></i>${weekLabel(w.cw)} logged</span>`;
+    if (w.over) return `<span class="status live"><i></i>Season complete</span>`;
+    if (w.logged) return `<span class="status live"><i></i>${w.cw === 0 ? "Baseline locked" : weekLabel(w.cw) + " logged"}</span>`;
+    if (w.cw === 0) return `<span class="status due"><i></i>Weigh-in open</span>`;
+    return `<span class="status due"><i></i>${w.days <= 0 ? "Weigh-in due today" : weekLabel(w.cw) + " due " + w.next.toLocaleDateString(undefined, { weekday: "short" })}</span>`;
   }
 
   async function accountSheet() {
@@ -422,14 +459,9 @@
     const p = personStats(u);
     const see = canSeeWeight(u);
     const first = esc(u.name.split(/\s+/)[0]);
-    const cw = currentWeek();
-    const n = Math.max(cw, p.latestWeek || 0);
-    const weights = [], pcts = [];
-    for (let w = 0; w <= n; w++) {
-      const e = p.entries.find((x) => x.week === w);
-      weights.push(e ? e.weight : null);
-      pcts.push(e && p.hasStart ? ((e.weight - p.start) / p.start) * 100 : null);
-    }
+    const span = Math.max(currentWeek(), p.latestWeek || 0);
+    const weights = p.entries.map((e) => ({ i: xOf(e), v: e.weight }));
+    const pcts = p.hasStart ? p.entries.map((e) => ({ i: xOf(e), v: ((e.weight - p.start) / p.start) * 100 })) : [];
     const board = ranked(u.track, "all");
     const rk = board.findIndex((x) => x.user.id === u.id);
     return sheet({
@@ -445,7 +477,7 @@
           <div class="tile"><div class="eyebrow">Current</div><b class="num">${fmt1(p.latest)}<small>lb</small></b></div>
         </div>` : ""}
         <div class="eyebrow" style="margin:18px 0 8px">${see ? "Weight trend" : "% change trend"}</div>
-        <div class="${u.track === "gain" ? "scope-gain" : "scope-lose"}">${see ? areaChart(weights, { id: "ps" }) : areaChart(pcts, { id: "ps", unit: "%" })}</div>
+        <div class="${u.track === "gain" ? "scope-gain" : "scope-lose"}">${see ? areaChart(weights, { id: "ps", span, goal: goalSign(u) }) : areaChart(pcts, { id: "ps", unit: "%", span, goal: goalSign(u) })}</div>
         ${see ? "" : `<p class="note">${icon("lock", "sm")}${first} keeps their actual weight private.</p>`}`
         : `<div class="empty"><span class="icon-btn">${icon("scale")}</span>${first} hasn't logged a starting weight yet.</div>`,
       actions: [{ label: "Close" }],
@@ -525,12 +557,14 @@
     if (!p.hasStart) return null;
     const g = goalSign(p.user);
     const weekly = [];
-    p.entries.forEach((e) => { if (e.week < 1) return; const prev = weightAt(p.entries, e.week - 1); if (prev != null) weekly.push({ week: e.week, lbs: (e.weight - prev) * g }); });
+    const weeks = [...new Set(p.entries.map((e) => e.week))].filter((w) => w >= 1);
+    weeks.forEach((w) => { const s = weekStats(p.user, w); if (s) weekly.push({ week: w, lbs: s.change * g }); });
     const best = weekly.length ? weekly.reduce((a, b) => (b.lbs > a.lbs ? b : a)) : null;
     const lastWk = weekly.length ? weekly[weekly.length - 1] : null;
-    const span = p.latestWeek || 0;
+    const span = xOf(p.latestEntry);
     const perWeek = span >= 1 ? p.lbsScore / span : null;
-    const projPct = span >= 2 && p.latestWeek < C.weeks ? (p.pct / span) * C.weeks : null;
+    // Only project a finish when the trend points toward the goal.
+    const projPct = span >= 2 && p.latestWeek < C.weeks && p.score > 0 ? (p.pct / span) * C.weeks : null;
     const projWeight = projPct != null ? p.start * (1 + projPct / 100) : null;
     const nextM = C.milestones.find((m) => m > p.score + 1e-9);
     const prevM = C.milestones.filter((m) => m <= p.score + 1e-9).pop() || 0;
@@ -539,44 +573,62 @@
     return { weekly, best, lastWk, perWeek, projPct, projWeight, nextM, prevM, toNext, mFrac };
   }
 
+  // Supportive line for a step away from the goal. Honest number, no shame words.
+  const awayWord = (u) => (u.track === "gain" ? "down" : "up");
+  const swingNote = "Water, salt, sleep and training can swing the scale a few pounds in a day";
+
   function renderMe() {
     const u = state.me;
     const p = personStats(u);
     const ins = insights(p);
     const wi = weighInfo();
     const cw = wi.cw;
-    const thisEntry = p.entries.find((e) => e.week === cw);
-    const lastEntry = p.entries.filter((e) => e.week < cw).pop();
+    const g = goalSign(u);
+    // Start week: saving again corrects the baseline. After that, a second
+    // save on the same day fixes that day's entry; any other day adds one.
+    const editing = cw === 0 ? p.entries.find((e) => e.week === 0) || null
+      : p.entries.filter((e) => e.week === cw && e.at && sameDay(new Date(e.at), today())).pop() || null;
+    const ref = p.entries.filter((e) => e !== editing).pop() || null;
     const goalWord = u.track === "gain" ? "gained" : "lost";
     const dirWord = u.track === "gain" ? "Up" : "Down";
-    const points = [];
-    for (let w = 0; w <= Math.max(cw, p.latestWeek || 0); w++) { const e = p.entries.find((x) => x.week === w); points.push(e ? e.weight : null); }
+    const span = Math.max(cw, p.latestWeek || 0);
+    const points = p.entries.map((e) => ({ i: xOf(e), v: e.weight }));
     const board = ranked(u.track, "all");
     const rankIdx = board.findIndex((x) => x.user.id === u.id);
+    const rankTxt = rankIdx >= 0 ? `rank ${rankIdx + 1} of ${board.length} on the ${trackName(u.track).toLowerCase()} track` : "";
     const first = esc(u.name.split(/\s+/)[0]);
     const attended = new Set(p.entries.map((e) => e.week)).size;
+    const stepAway = p.step != null && p.step < -0.05;
 
     // Signal copy: lead with what is working, then the next step. No shame words.
     let head, read;
     if (!p.hasStart) {
       head = `Lock in your starting weight, ${first}.`;
       read = "It sets your baseline for all " + C.weeks + " weeks. Only you and the commissioner see the number; everyone else sees percent change.";
-    } else if (p.latestWeek === 0) {
+    } else if (p.entries.length === 1) {
       head = `Baseline locked at <em class="num">${fmt1(p.start)} lb</em>.`;
-      read = `First weekly weigh-in is ${longDate(weekDate(1))}. Rankings use percent change, so every body competes evenly.`;
+      read = `Weigh in as often as you like from here. Every weigh-in updates your progress, and ${weekLabel(Math.max(1, cw)).toLowerCase()} closes ${longDate(weekDate(Math.max(1, cw)))}.`;
     } else if (p.lbsScore > 0.05) {
       head = `${dirWord} <em class="num">${fmt1(p.lbsScore)} lb</em> since the start.`;
-      read = `That is ${fmt1(Math.abs(p.pct))}% ${goalWord}${rankIdx >= 0 ? `, rank ${rankIdx + 1} of ${board.length} on the ${trackName(u.track).toLowerCase()} track` : ""}.` +
-        (ins.lastWk ? (ins.lastWk.lbs > 0.05 ? ` ${weekLabel(ins.lastWk.week)} moved ${fmt1(ins.lastWk.lbs)} lb the right way.` : ` ${weekLabel(ins.lastWk.week)} held steady.`) : "");
+      read = `That is ${fmt1(Math.abs(p.pct))}% ${goalWord}${rankTxt ? ", " + rankTxt : ""}.` +
+        (p.step == null ? "" : p.step > 0.05 ? ` Your latest weigh-in moved ${fmt1(p.step)} lb the right way.`
+          : stepAway ? ` Your latest was ${awayWord(u)} ${fmt1(-p.step)} lb, which is normal day-to-day noise. The trend is what counts.`
+          : " Your latest weigh-in held steady.");
+    } else if (p.lbsScore < -0.05) {
+      head = p.step != null && p.step > 0.05 ? `Climbing back, ${first}.` : `Tough stretch. It happens, ${first}.`;
+      read = `You are ${awayWord(u)} ${fmt1(-p.lbsScore)} lb (${signed(p.pct, "%")}) from your baseline${rankTxt ? ", " + rankTxt : ""}. ` +
+        `${swingNote}, so one reading is not a verdict. Your next weigh-in counts just as much as this one.`;
     } else {
-      head = "Every week is a fresh line.";
-      read = `You have logged ${attended} of ${cw + 1} weigh-ins. Rankings reset weekly too, so one good week puts you on the board.`;
+      head = "Holding right at your baseline.";
+      read = `Every weigh-in updates your progress, and weekly ranks reset each week, so one good week puts you on the board.`;
     }
     let focus;
-    if (wi.over) focus = ["Season complete", "Final weigh-in is in. Check Ranks for the final standings."];
-    else if (!wi.logged) focus = ["Next move", cw === 0 ? "Log your starting weight below to get on the board." : `Weigh in for ${weekLabel(cw)}. The window is open now.`];
-    else if (ins && ins.nextM != null && p.latestWeek > 0) focus = ["Next milestone", `${fmt1(ins.toNext)} lb to ${ins.nextM}% ${goalWord}. Next weigh-in ${longDate(wi.next)}, ${dayWord(wi.days)}.`];
-    else focus = ["Next weigh-in", `${longDate(wi.next)}, ${dayWord(wi.days)}.`];
+    if (wi.over) focus = ["Season complete", "The final weigh-in window has closed. Check Ranks for the final standings."];
+    else if (cw === 0) focus = !p.hasStart ? ["Next move", "Log your starting weight below to get on the board."]
+      : ["Next weigh-in", `Week 1 closes ${longDate(weekDate(1))}. Weigh in any day before then; your latest one sets your week.`];
+    else if (!wi.logged) focus = ["Next move", `Weigh in for ${weekLabel(cw)} by ${longDate(wi.next)}${wi.days > 0 ? ", " + dayWord(wi.days) : ""}. Your latest weigh-in that week sets your weekly result.`];
+    else if (ins && ins.nextM != null && p.entries.length > 1) focus = ["Next milestone", `${fmt1(ins.toNext)} lb to ${ins.nextM}% ${goalWord}. ${weekLabel(cw)} closes ${longDate(wi.next)}, ${dayWord(wi.days)}.`];
+    else focus = ["This week", `${weekLabel(cw)} closes ${longDate(wi.next)}, ${dayWord(wi.days)}.`];
 
     const arcs = [
       { color: "--sky", p: cw / C.weeks },
@@ -586,11 +638,33 @@
     const center = p.hasStart
       ? `<b class="num ${tone(p.score, p.pct)}" style="color:${Math.abs(p.pct) < 0.05 ? "var(--ink)" : ""}">${sign(p.pct)}${fmt1(Math.abs(p.pct))}<small>%</small></b><span>total change</span>`
       : `<b class="num">${cw === 0 ? "W0" : "W" + cw}</b><span>of ${C.weeks} weeks</span>`;
+    const showMile = ins && ins.nextM != null && p.entries.length > 1;
     const gauges = [
       ["--sky", "Season", cw === 0 ? "Start" : "Wk " + cw, `of ${C.weeks}`],
       ["--accent", "Rank", rankIdx >= 0 ? rankIdx + 1 : "–", rankIdx >= 0 ? `of ${board.length}` : ""],
-      ["--violet", ins && ins.nextM != null ? `To ${ins.nextM}%` : "Streak", ins && ins.nextM != null && p.latestWeek > 0 ? fmt1(ins.toNext) : p.streak, ins && ins.nextM != null && p.latestWeek > 0 ? "lb" : p.streak === 1 ? "wk" : "wks"],
+      ["--violet", showMile ? `To ${ins.nextM}%` : "Streak", showMile ? fmt1(ins.toNext) : p.streak, showMile ? "lb" : p.streak === 1 ? "wk" : "wks"],
     ];
+    const weekCount = p.entries.filter((e) => e.week === cw).length;
+    const pill = cw === 0
+      ? (editing ? `<span class="pill accent">${icon("check", "sm")}Logged</span>` : `<span class="pill warn live"><span class="dot"></span>Due</span>`)
+      : weekCount ? `<span class="pill accent">${icon("check", "sm")}${weekCount} this week</span>`
+      : `<span class="pill warn live"><span class="dot"></span>${wi.days <= 0 ? "Due today" : "Due " + wi.next.toLocaleDateString(undefined, { weekday: "short" })}</span>`;
+
+    const form = wi.over ? "" : `
+      <form id="wForm" class="card lit" style="--i:1">
+        <div class="card-head">
+          <div><div class="card-title">${cw === 0 ? "Starting weigh-in" : "Log a weigh-in"}</div><div class="sub">${cw === 0 ? longDate(START) : `${weekLabel(cw)} · closes ${longDate(wi.next)}`}</div></div>
+          ${pill}
+        </div>
+        <div class="weigh">
+          <button type="button" class="step" data-step="-0.2" aria-label="Decrease">${icon("minus")}</button>
+          <div class="weigh-input"><input name="weight" type="number" step="0.1" min="50" max="700" inputmode="decimal" placeholder="${ref ? fmt1(ref.weight) : "000.0"}" value="${editing ? fmt1(editing.weight) : ""}" aria-label="Weight in pounds"><span>lb</span></div>
+          <button type="button" class="step" data-step="0.2" aria-label="Increase">${icon("plus")}</button>
+        </div>
+        <div class="weigh-live num" id="wLive" aria-live="polite"></div>
+        <button class="btn primary block">${editing ? (cw === 0 ? "Update starting weight" : "Update today's weigh-in") : "Save weigh-in"}</button>
+        ${ref ? `<p class="hint">Last: <span class="num">${fmt1(ref.weight)} lb</span> (${entryDate(ref)})${cw > 0 ? ". Weigh in as often as you like; every one counts." : ""}</p>` : ""}
+      </form>`;
 
     $app.innerHTML = `<div class="stack">
       <section class="signal">
@@ -604,40 +678,27 @@
         </div>
       </section>
 
-      <form id="wForm" class="card lit" style="--i:1">
-        <div class="card-head">
-          <div><div class="card-title">${cw === 0 ? "Starting weigh-in" : weekLabel(cw) + " weigh-in"}</div><div class="sub">${cw === 0 ? longDate(START) : "Week of " + shortDate(weekDate(cw))}</div></div>
-          ${thisEntry ? `<span class="pill accent">${icon("check", "sm")}Logged</span>` : `<span class="pill warn live"><span class="dot"></span>Due</span>`}
-        </div>
-        <div class="weigh">
-          <button type="button" class="step" data-step="-0.2" aria-label="Decrease">${icon("minus")}</button>
-          <div class="weigh-input"><input name="weight" type="number" step="0.1" min="50" max="700" inputmode="decimal" placeholder="${lastEntry ? fmt1(lastEntry.weight) : "000.0"}" value="${thisEntry ? fmt1(thisEntry.weight) : ""}" aria-label="Weight in pounds"><span>lb</span></div>
-          <button type="button" class="step" data-step="0.2" aria-label="Increase">${icon("plus")}</button>
-        </div>
-        <div class="weigh-live num" id="wLive" aria-live="polite"></div>
-        <button class="btn primary block">${thisEntry ? "Update weigh-in" : "Save weigh-in"}</button>
-        ${lastEntry ? `<p class="hint">Last: <span class="num">${fmt1(lastEntry.weight)} lb</span> (${weekLabel(lastEntry.week)})</p>` : ""}
-      </form>
+      ${form}
 
       ${p.hasStart ? `
       <div class="sech" style="--i:2"><h2>Your trend</h2><p>${trackName(u.track)} track · ${u.showWeight ? "weight shared" : "weight private"}</p></div>
       <section class="card glow" style="--i:3">
         <div class="kv" style="margin-bottom:16px">
-          <div><div class="k">Avg per week</div><div class="v num">${ins.perWeek != null ? signed(ins.perWeek * goalSign(u)) + " lb" : "–"}</div></div>
-          <div><div class="k">Best week</div><div class="v num">${ins.best && ins.best.lbs > 0.05 ? signed(ins.best.lbs * goalSign(u)) + " lb" : "–"}</div></div>
+          <div><div class="k">Avg per week</div><div class="v num">${ins.perWeek != null ? signed(ins.perWeek * g) + " lb" : "–"}</div></div>
+          <div><div class="k">Best week</div><div class="v num">${ins.best && ins.best.lbs > 0.05 ? signed(ins.best.lbs * g) + " lb" : "–"}</div></div>
           <div><div class="k">On pace for</div><div class="v num">${ins.projPct != null ? signed(ins.projPct) + "%" : "–"}</div></div>
         </div>
-        ${areaChart(points, { id: "meC", proj: ins.projWeight, projI: ins.projWeight != null ? C.weeks : null })}
-        ${ins.projPct != null ? `<p class="note">${icon("info", "sm")}Dashed line: where your current average pace lands by Week ${C.weeks}.</p>` : ""}
+        ${areaChart(points, { id: "meC", span, goal: g, proj: ins.projWeight, projI: ins.projWeight != null ? C.weeks : null })}
+        <p class="note">${icon("info", "sm")}<span>Every weigh-in is plotted.${points.length > 1 ? ` Rose points are readings that moved ${awayWord(u)}. They count, and no single one is the whole story.` : ""}${ins.projPct != null ? ` Dashed line: where your current pace lands by Week ${C.weeks}.` : ""}</span></p>
       </section>
       <section class="card" style="--i:4">
         <div class="card-head"><div class="card-title">History</div><button type="button" id="privBtn" class="pill ${u.showWeight ? "accent" : ""}">${icon(u.showWeight ? "eye" : "lock", "sm")}${u.showWeight ? "Shared" : "Private"}</button></div>
         <ul class="list">
-          ${p.entries.slice().reverse().map((e) => {
-            const prev = weightAt(p.entries, e.week - 1);
-            const d = prev == null ? null : e.weight - prev;
-            const cls = d == null || Math.abs(d) < 0.05 ? "" : d * goalSign(u) > 0 ? "good" : "bad";
-            return `<li><div class="grow"><div style="font-weight:500">${weekLabel(e.week)}</div><div class="sub" style="font-size:12px">${shortDate(weekDate(e.week))}</div></div><span class="num">${fmt1(e.weight)} lb</span><span class="delta ${cls}">${d == null ? "Base" : signed(d)}</span></li>`;
+          ${p.entries.map((e, k) => ({ e, prev: k ? p.entries[k - 1] : null })).reverse().map(({ e, prev }) => {
+            const d = prev == null ? null : e.weight - prev.weight;
+            const cls = d == null || Math.abs(d) < 0.05 ? "" : d * g > 0 ? "good" : "bad";
+            const isResult = e.week > 0 && lastInWeek(p.entries, e.week) === e && p.entries.some((x) => x.week === e.week && x !== e);
+            return `<li><div class="grow"><div style="font-weight:500">${entryDate(e)}</div><div class="sub" style="font-size:12px">${e.week === 0 ? shortDate(START) : weekLabel(e.week) + (isResult ? " · week result" : "")}</div></div><span class="num">${fmt1(e.weight)} lb</span><span class="delta ${cls}">${d == null ? "Base" : signed(d)}</span>${e.week > 0 && !wi.over ? `<button type="button" class="icon-btn sm-btn" data-delw="${e.id}" aria-label="Delete this weigh-in">${icon("trash", "sm")}</button>` : ""}</li>`;
           }).join("")}
         </ul>
       </section>` : ""}
@@ -651,15 +712,20 @@
 
     const pb = $("#privBtn"); if (pb) pb.onclick = privacySheet;
     const cb = $("#calBtn"); if (cb) cb.onclick = downloadReminders;
+    $$("[data-delw]").forEach((b) => (b.onclick = async () => {
+      const e = p.entries.find((x) => x.id === b.dataset.delw); if (!e) return;
+      if (!(await confirmSheet("Delete this weigh-in?", `<b class="num">${fmt1(e.weight)} lb</b> on ${entryDate(e)}. Your progress recalculates from the weigh-ins that remain.`, "Delete", "danger"))) return;
+      try { await S.deleteMyWeighin(u.id, e.id); await refresh(); toast("Weigh-in deleted"); render(); } catch (err) { toast(err.message, "err"); }
+    }));
+    if (wi.over) return;
     const input = $("input[name=weight]");
     const live = $("#wLive");
-    const ref = lastEntry;
     const updLive = () => {
       const v = parseFloat(input.value);
       if (!ref || !(v > 50 && v < 700)) { live.innerHTML = ""; return; }
-      const d = v - ref.weight, good = d * goalSign(u) > 0.04, flat = Math.abs(d) < 0.05;
-      const tot = p.hasStart ? ((v - p.start) / p.start) * 100 : null;
-      live.innerHTML = `<b style="color:${flat ? "var(--dim)" : good ? "var(--accent)" : "var(--bad)"}">${flat ? "No change" : signed(d, " lb")}</b> vs ${weekLabel(ref.week).toLowerCase()}${tot != null ? ` · ${signed(tot, "%")} total` : ""}`;
+      const d = v - ref.weight, good = d * g > 0.04, flat = Math.abs(d) < 0.05;
+      const tot = p.hasStart && cw > 0 ? ((v - p.start) / p.start) * 100 : null;
+      live.innerHTML = `<b style="color:${flat ? "var(--dim)" : good ? "var(--accent)" : "var(--bad)"}">${flat ? "No change" : signed(d, " lb")}</b> vs last weigh-in${tot != null ? ` · ${signed(tot, "%")} total` : ""}`;
     };
     input.oninput = updLive; updLive();
     $$("[data-step]").forEach((b) => (b.onclick = () => {
@@ -671,39 +737,43 @@
       e.preventDefault();
       const v = parseFloat(input.value);
       if (!(v > 50 && v < 700)) { toast("Enter your weight in pounds", "err"); return input.focus(); }
-      if (lastEntry && Math.abs(v - lastEntry.weight) / lastEntry.weight > 0.06) {
-        const ok = await confirmSheet("Double-check that number", `That's <b class="num">${signed(v - lastEntry.weight, " lb")}</b> since ${weekLabel(lastEntry.week).toLowerCase()}. Save <b class="num">${fmt1(v)} lb</b>?`, "Save it");
+      if (ref && Math.abs(v - ref.weight) / ref.weight > 0.06) {
+        const ok = await confirmSheet("Double-check that number", `That's <b class="num">${signed(v - ref.weight, " lb")}</b> since your last weigh-in. Save <b class="num">${fmt1(v)} lb</b>?`, "Save it");
         if (!ok) return;
       }
       let saved = false;
       await busy($("button.primary", e.target), async () => {
-        try { await S.upsertWeighin(u.id, cw, v); await refresh(); haptic(); saved = true; render(); }
+        try { await S.upsertWeighin(u.id, cw, v, { ...(editing && cw > 0 ? { id: editing.id } : {}), ...(TODAY_OVERRIDE ? { at: today().toISOString() } : {}) }); await refresh(); haptic(); saved = true; render(); }
         catch (err) { toast(err.message, "err"); }
       });
-      if (saved) savedSheet(cw, v, !!thisEntry);
+      if (saved) savedSheet(cw, v, !!editing, ref);
     };
   }
 
-  // Result card after a weigh-in is saved.
-  function savedSheet(w, v, updated) {
+  // Result card after a weigh-in is saved. ref = the weigh-in before this one.
+  function savedSheet(w, v, updated, ref) {
     const u = state.me; if (!u) return;
     const p = personStats(u);
-    const prev = weightAt(p.entries, w - 1);
+    const g = goalSign(u);
     const board = ranked(u.track, "all");
     const rk = board.findIndex((x) => x.user.id === u.id);
-    const d = prev != null ? v - prev : null;
-    const good = d != null && d * goalSign(u) > 0.04;
+    const d = ref && w > 0 ? v - ref.weight : null;
+    const good = d != null && d * g > 0.04;
+    const away = d != null && d * g < -0.04;
     const ins = insights(p);
+    const wk = w > 0 ? weekStats(u, w) : null;
     let big, cap;
-    if (d == null) { big = `${fmt1(v)}<small> lb</small>`; cap = "Baseline set. Every change from here counts as a percent."; }
+    if (d == null) { big = `${fmt1(v)}<small> lb</small>`; cap = "Baseline set. Every weigh-in from here updates your progress."; }
     else {
       big = `<span style="color:${Math.abs(d) < 0.05 ? "var(--ink)" : good ? "var(--accent)" : "var(--bad)"}">${Math.abs(d) < 0.05 ? "0.0" : signed(d)}<small> lb</small></span>`;
-      cap = `${signed(p.pct, "%")} total${rk >= 0 ? ` · rank ${rk + 1} of ${board.length}` : ""}`;
+      cap = `${signed(p.pct, "%")} total${rk >= 0 ? ` · rank ${rk + 1} of ${board.length}` : ""}${wk ? `<br>${weekLabel(w)} so far: ${signed(wk.change, " lb")}` : ""}`;
     }
-    const extra = ins && ins.nextM != null && d != null ? `<p class="hint">${fmt1(ins.toNext)} lb to your ${ins.nextM}% milestone.</p>` : "";
+    const extra = away
+      ? `<p class="hint">${swingNote}. This one counts, and so will the next. Keep logging.</p>`
+      : ins && ins.nextM != null && d != null ? `<p class="hint">${fmt1(ins.toNext)} lb to your ${ins.nextM}% milestone.</p>` : "";
     return sheet({
       title: "",
-      body: `<div class="result"><div class="badge">${icon("check")}</div><div class="eyebrow">${updated ? "Updated" : "Saved"} · ${weekLabel(w)}</div><div class="big num">${big}</div><div class="cap num">${cap}</div>${extra}</div>`,
+      body: `<div class="result"><div class="badge">${icon("check")}</div><div class="eyebrow">${updated ? "Updated" : "Saved"} · ${w === 0 ? "Start" : weekLabel(w)}${d != null ? " · vs last weigh-in" : ""}</div><div class="big num">${big}</div><div class="cap num">${cap}</div>${extra}</div>`,
       actions: [{ label: "Done", kind: "primary" }],
     });
   }
@@ -712,7 +782,7 @@
   // Overall order as of week w (each person's latest weigh-in at or before w).
   function standingsAt(track, w) {
     return activeUsers().filter((u) => u.track === track).map((u) => {
-      const es = entriesFor(u.id); const st = es.find((e) => e.week === 0) || es[0];
+      const es = entriesFor(u.id); const st = baselineOf(es);
       const v = weightAt(es, w); if (!st || v == null || st.week > w) return null;
       return { id: u.id, score: ((v - st.weight) / st.weight) * 100 * goalSign(u) };
     }).filter(Boolean).sort((a, b) => b.score - a.score).map((r) => r.id);
@@ -765,7 +835,7 @@
           ${podium.length ? `<div class="podium">${pod(podium[1], 2, 1)}${pod(podium[0], 1, 0)}${pod(podium[2], 3, 2)}</div>` : ""}
           ${rest.length ? `<div style="margin-top:${podium.length ? 16 : 0}px">${rest.map((r, k) => row(r, rows.indexOf(r), k)).join("")}</div>` : ""}
         ` : `<div class="empty"><span class="icon-btn">${icon("trophy")}</span>${wk === "all" ? "Rankings appear once starting weights are in." : "No weigh-ins for this week yet."}</div>`}
-        <p class="note">${icon("info", "sm")}<span>Tap anyone for their profile. Ranked by % ${track === "gain" ? "gained" : "lost"}${wk === "all" ? " since the start" : " vs. the previous weigh-in"}, so every body size competes evenly.${prevOrder ? ` Arrows show movement since ${weekLabel(lw - 1).toLowerCase()}.` : ""}</span></p>
+        <p class="note">${icon("info", "sm")}<span>Tap anyone for their profile. Ranked by % ${track === "gain" ? "gained" : "lost"}${wk === "all" ? " since the start, using each person's latest weigh-in" : ` during ${weekLabel(wk).toLowerCase()}: their latest weigh-in that week vs. where they stood before it`}, so every body size competes evenly.${wk !== "all" && wk === currentWeek() && !seasonClosed() ? ` This week is live and updates with every weigh-in until it closes ${longDate(weekDate(wk))}.` : ""}${prevOrder ? ` Arrows show movement since ${weekLabel(lw - 1).toLowerCase()}.` : ""}</span></p>
       </section>
     </div>`;
     $$("[data-person]").forEach((b) => (b.onclick = () => { haptic(); personSheet(userById(b.dataset.person)); }));
@@ -788,11 +858,11 @@
           <div class="track-tag card-title"><span class="sw" style="background:var(--accent)"></span>${trackName(track)} track</div>
           <span class="eyebrow">${g.count} ${g.count === 1 ? "member" : "members"}</span>
         </div>
-        <div class="big num" style="position:relative;z-index:1">${fmt1(Math.max(g.totalLbs, 0))} <span>lb ${track === "gain" ? "gained" : "lost"} together</span></div>
+        <div class="big num" style="position:relative;z-index:1">${fmt1(Math.abs(g.totalLbs))} <span>lb ${g.totalLbs < -0.05 ? `net ${track === "gain" ? "lost" : "gained"} so far` : `${track === "gain" ? "gained" : "lost"} together`}</span></div>
         <div class="kv" style="margin:14px 0 16px">
-          <div><div class="k">Avg change</div><div class="v num">${fmt1(g.avgPct)}%</div></div>
+          <div><div class="k">Avg change</div><div class="v num">${signed(g.avgPct * (track === "gain" ? 1 : -1), "%")}</div></div>
           <div><div class="k">Logged</div><div class="v num">${g.loggedThisWeek} <span class="muted" style="font-weight:400">of ${g.count}</span></div></div>
-          <div><div class="k">Per person</div><div class="v num">${g.people.length ? fmt1(Math.max(g.totalLbs, 0) / g.people.length) : "0.0"} lb</div></div>
+          <div><div class="k">Toward goal</div><div class="v num">${g.people.filter((p) => p.lbsScore > 0.05).length} <span class="muted" style="font-weight:400">of ${g.people.length}</span></div></div>
         </div>
         <div class="eyebrow" style="margin-bottom:6px;position:relative;z-index:1">Avg % ${track === "gain" ? "gained" : "lost"} by week</div>
         ${areaChart(g.series, { unit: "%", id: "g" + track, height: 130 })}
@@ -805,7 +875,7 @@
       const cells = cols.map((w) => {
         k++;
         if (w > cw) return `<td><span class="d fut"></span></td>`;
-        const e = es.find((x) => x.week === w);
+ const e = lastInWeek(es, w);
         if (!e) return `<td><span class="d miss" style="--k:${k}" title="${esc(u.name)}: no weigh-in ${weekLabel(w)}"></span></td>`;
         const prev = weightAt(es, w - 1);
         const d = prev == null ? null : (e.weight - prev) * goalSign(u);
@@ -826,7 +896,7 @@
         <div class="kv" style="margin-top:16px">
           <div><div class="k">Moved together</div><div class="v num">${fmt1(combinedLbs)} lb</div></div>
           <div><div class="k">Weighed in</div><div class="v num">${loggedNow} <span class="muted" style="font-weight:400">of ${everyone.length}</span></div></div>
-          <div><div class="k">Next weigh-in</div><div class="v num">${shortDate(weekDate(Math.min(C.weeks, loggedNow === everyone.length && everyone.length ? cw + 1 : cw)))}</div></div>
+          <div><div class="k">${cw === 0 ? "Week 1 closes" : weekLabel(cw) + " closes"}</div><div class="v num">${shortDate(weekDate(Math.max(1, cw)))}</div></div>
         </div>
       </section>
       ${block(L, "lose", 2)}
@@ -849,7 +919,7 @@
     const feed = state.shouts.slice().sort((a, b) => b.at.localeCompare(a.at));
     $app.innerHTML = `<div class="stack">
       <div class="sech" style="--i:0;margin-top:4px"><h2>Feed</h2><p>Shout-outs, trash talk and weekly highlights</p></div>
-      ${hls.length ? `<section class="card glow" style="--i:1;--c:var(--gold)"><div class="card-head"><div class="card-title">${icon("sparkle")}${weekLabel(latest)} highlights</div><span class="pill accent">Auto</span></div>
+      ${hls.length ? `<section class="card glow" style="--i:1;--c:var(--gold)"><div class="card-head"><div class="card-title">${icon("sparkle")}${weekLabel(latest)} highlights${latest === currentWeek() && !seasonClosed() ? " so far" : ""}</div><span class="pill accent">Auto</span></div>
         ${hls.map((h) => `<div class="hl"><span class="ic ${h.tone}">${icon(h.icon)}</span><div><div class="t">${h.title}</div><div class="s num">${h.sub}</div></div></div>`).join("")}</section>` : ""}
       <form id="shForm" class="card lit composer" style="--i:2">
         <div class="row">${avatar(state.me)}<div class="grow"><select class="input" name="to" aria-label="Recipient"><option value="">Shout-out to everyone</option>${others.map((u) => `<option value="${u.id}">Shout-out to ${esc(u.name)}</option>`).join("")}</select></div></div>
@@ -928,9 +998,9 @@
 
       <section class="card" style="--i:3">
         <div class="card-head"><div class="card-title">Weigh-in grid</div><span class="eyebrow">lb</span></div>
-        <p class="muted" style="font-size:13px;margin:-6px 0 12px">Tap any cell to add, fix, or clear a weight.</p>
+        <p class="muted" style="font-size:13px;margin:-6px 0 12px">Each cell shows the latest weigh-in that week; a small number means several. Tap to fix or clear it.</p>
         ${state.users.length ? `<div class="grid-wrap"><table class="wgrid"><tr><th></th>${cols.map((w) => `<th>${w === 0 ? "Start" : "W" + w}</th>`).join("")}</tr>
-          ${state.users.map((u) => `<tr><td>${esc(u.name)}</td>${cols.map((w) => { const e = state.weighins.find((x) => x.userId === u.id && x.week === w); return `<td><button class="cell ${e ? "" : "empty"}" data-u="${u.id}" data-w="${w}">${e ? fmt1(e.weight) : "—"}</button></td>`; }).join("")}</tr>`).join("")}
+          ${state.users.map((u) => `<tr><td>${esc(u.name)}</td>${cols.map((w) => { const es = entriesFor(u.id), e = lastInWeek(es, w), n = es.filter((x) => x.week === w).length; return `<td><button class="cell ${e ? "" : "empty"}" data-u="${u.id}" data-w="${w}">${e ? fmt1(e.weight) : "—"}${n > 1 ? `<sup>${n}</sup>` : ""}</button></td>`; }).join("")}</tr>`).join("")}
         </table></div>` : `<p class="dim" style="font-size:13px">Add participants first.</p>`}
       </section>
 
@@ -1009,10 +1079,10 @@
 
   async function editCell(uid, w) {
     const u = userById(uid);
-    const e = state.weighins.find((x) => x.userId === uid && x.week === w);
+    const es = entriesFor(uid), e = lastInWeek(es, w), n = es.filter((x) => x.week === w).length;
     const r = await sheet({
       title: `${esc(u.name)} · ${weekLabel(w)}`,
-      desc: e ? `Currently <b class="num">${fmt1(e.weight)} lb</b>` : "No weight logged yet.",
+      desc: e ? `${n > 1 ? `${n} weigh-ins this week. Editing the latest (${entryDate(e)}): ` : "Currently "}<b class="num">${fmt1(e.weight)} lb</b>` : "No weight logged yet.",
       body: `<div class="weigh-input"><input name="weight" type="number" step="0.1" min="50" max="700" inputmode="decimal" value="${e ? fmt1(e.weight) : ""}" placeholder="000.0" required><span>lb</span></div>`,
       actions: e ? [{ label: "Clear", kind: "ghost danger", value: "clear" }, { label: "Save", kind: "primary", value: "save", submit: true }]
                  : [{ label: "Cancel" }, { label: "Save", kind: "primary", value: "save", submit: true }],
@@ -1020,7 +1090,7 @@
     if (!r) return;
     try {
       if (r.action === "clear") await S.deleteWeighin(e.id);
-      else { const v = parseFloat(r.weight); if (!(v > 50 && v < 700)) return toast("Enter a weight in pounds", "err"); await S.upsertWeighin(uid, w, v); }
+      else { const v = parseFloat(r.weight); if (!(v > 50 && v < 700)) return toast("Enter a weight in pounds", "err"); await S.upsertWeighin(uid, w, v, e ? { id: e.id, keepTime: true } : { at: new Date(Math.min(Date.now(), weekDate(w).getTime() + 12 * 3600000)).toISOString() }); }
       await refresh(); toast("Updated"); render();
     } catch (err) { toast(err.message, "err"); }
   }
@@ -1032,10 +1102,14 @@
     for (const [name, track, start] of people) {
       const u = existing.find((x) => x.name === name) || (await S.addUser({ name, track, pin: "1234" }));
       let w = start;
+      const at = (k, back = 0) => new Date(weekDate(k).getTime() + 7 * 3600000 - back * DAY).toISOString();
       for (let k = 0; k <= weeks; k++) {
-        if (k > 0) w += (track === "gain" ? 1 : -1) * (Math.random() * 3 - 0.6);
+        // Chris has a rough stretch (moves away from goal) to exercise that path.
+        const drift = name === "Chris" && k >= 2 && k <= 3 ? -1.8 : Math.random() * 3 - 0.6;
+        if (k > 0) w += (track === "gain" ? 1 : -1) * drift;
         if (k > 0 && Math.random() < 0.12) continue;
-        await S.upsertWeighin(u.id, k, Math.round(w * 10) / 10);
+        if (k > 0 && Math.random() < 0.5) await S.upsertWeighin(u.id, k, Math.round((w + (Math.random() - 0.3) * 1.5) * 10) / 10, { at: at(k, 3) });
+        await S.upsertWeighin(u.id, k, Math.round(w * 10) / 10, { at: at(k) });
       }
     }
     const us = await S.listUsers();

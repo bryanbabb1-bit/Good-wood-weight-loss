@@ -2,13 +2,19 @@
 
 Mobile-first web app (installable to the home screen) for the group weight challenge starting **Nov 30, 2026**.
 
-- **Me:** weekly weigh-in, your % and lbs change, rank, weight chart, history, change PIN
+- **Me:** weigh in as often as you like (every weigh-in updates your progress), your % and lbs change, rank, weight chart, history, change PIN
 - **Board:** weekly and overall leaderboards, separate Lose and Gain tracks, ranked by % change
 - **Group:** total lbs, average %, who still needs to weigh in, group trend chart
 - **Shouts:** automatic weekly highlights (biggest loser, top gainer, milestones, perfect attendance) plus kudos with reactions
 - **Commissioner:** passcode-gated admin to add people, set tracks, reset PINs, fix any weigh-in, delete shouts, export/import backups
 
 Raw weights are only visible to the person and the commissioner; everyone else sees % and lbs changed.
+
+## How weigh-ins count
+- The start-day weigh-in (Nov 30) is the baseline. Saving again on the start day corrects it.
+- After that, every weigh-in is kept and your latest one is your current progress.
+- Week N covers the 7 days ending on its weigh-in day (Week 1 = Dec 1 to Dec 7). Your latest weigh-in in that window is your weekly result, compared with where you stood before the week.
+- Moving away from your goal (gaining on Lose, losing on Gain) is shown honestly and counts in every stat; the copy stays supportive.
 
 ## Settings
 Edit `config.js` (start date, number of weeks, milestones).
