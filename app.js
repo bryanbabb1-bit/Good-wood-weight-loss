@@ -384,6 +384,7 @@
       ? `<span class="pill warn">${icon("shield", "sm")}Commissioner</span>`
       : state.me ? `<div class="top-r">${statusPill()}<button class="me-btn" id="meBtn" aria-label="Account">${avatar(state.me, "sm")}</button></div>` : "";
     const mb = $("#meBtn"); if (mb) mb.onclick = accountSheet;
+    $tabs.style.setProperty("--n", TABS.length);
     $tabs.innerHTML = TABS.map(([k, ic, l]) => `<button data-tab="${k}" class="${state.tab === k ? "active" : ""}" aria-label="${l}">${icon(ic)}<span>${l}</span></button>`).join("");
     $$("button", $tabs).forEach((b) => (b.onclick = () => { if (state.tab !== b.dataset.tab) { haptic(); state.tab = b.dataset.tab; render(); window.scrollTo({ top: 0 }); } }));
 
