@@ -9,7 +9,7 @@
   const START = new Date(C.startDate + "T00:00:00");
   const SESSION = "gwwlc-session";
 
-  let state = { me: null, tab: "me", users: [], weighins: [], shouts: [], admin: false, boardWeek: null, boardTrack: null };
+  let state = { me: null, tab: "me", users: [], weighins: [], shouts: [], situps: [], situpsReady: true, admin: false, boardWeek: null, boardTrack: null, quiet: false };
 
   // ---------- icons (stroke icons, 24px grid) ----------
   const ICONS = {
@@ -50,6 +50,7 @@
     caretUp: '<path d="m7 14 5-5 5 5"/>',
     caretDown: '<path d="m7 10 5 5 5-5"/>',
     bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
     eyeOff: '<path d="M9.9 4.24A9 9 0 0 1 12 4c7 0 10 8 10 8a13.2 13.2 0 0 1-1.67 2.68M6.61 6.61A13.5 13.5 0 0 0 2 12s3 8 10 8a9.7 9.7 0 0 0 5.39-1.61"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24M2 2l20 20"/>',
   };
   const icon = (name, cls = "") => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -143,7 +144,11 @@
 
   // ---------- data ----------
   async function refresh() {
-    [state.users, state.weighins, state.shouts] = await Promise.all([S.listUsers(), S.listWeighins(), S.listShouts()]);
+    let su;
+    [state.users, state.weighins, state.shouts, su] = await Promise.all([S.listUsers(), S.listWeighins(), S.listShouts(), S.listSitups ? S.listSitups() : []]);
+    // An older database (before the sit-up update) sends no sit-up list.
+    state.situpsReady = Array.isArray(su);
+    state.situps = state.situpsReady ? su : [];
     if (state.me) state.me = state.users.find((u) => u.id === state.me.id) || null;
   }
   const userById = (id) => state.users.find((u) => u.id === id);
@@ -367,7 +372,7 @@
   }
 
   // ---------- shell ----------
-  const TABS = [["me", "home", "Home"], ["board", "trophy", "Ranks"], ["group", "users", "Group"], ["shout", "feed", "Feed"]];
+  const TABS = [["me", "home", "Home"], ["board", "trophy", "Ranks"], ["situps", "pulse", "Sit-ups"], ["group", "users", "Group"], ["shout", "feed", "Feed"]];
 
   function render() {
     const inApp = !!state.me && !state.admin;
@@ -384,7 +389,10 @@
 
     if (state.admin) renderAdmin();
     else if (!state.me) renderLogin();
-    else ({ me: renderMe, board: renderBoard, group: renderGroup, shout: renderFeed }[state.tab])();
+    else ({ me: renderMe, board: renderBoard, situps: renderSitups, group: renderGroup, shout: renderFeed }[state.tab] || renderMe)();
+    $app.classList.toggle("quiet", state.quiet);
+    if (!state.quiet) countUp();
+    state.quiet = false;
     animateRings();
     startOrbs();
   }
@@ -680,6 +688,8 @@
 
       ${form}
 
+      ${situpMini()}
+
       ${p.hasStart ? `
       <div class="sech" style="--i:2"><h2>Your trend</h2><p>${trackName(u.track)} track · ${u.showWeight ? "weight shared" : "weight private"}</p></div>
       <section class="card glow" style="--i:3">
@@ -710,6 +720,7 @@
       </section>`}
     </div>`;
 
+    bindSitupMini();
     const pb = $("#privBtn"); if (pb) pb.onclick = privacySheet;
     const cb = $("#calBtn"); if (cb) cb.onclick = downloadReminders;
     $$("[data-delw]").forEach((b) => (b.onclick = async () => {
@@ -953,6 +964,203 @@
       haptic(); b.classList.toggle("on");
       try { await S.react(b.dataset.sh, state.me.id, b.dataset.e); await refresh(); render(); } catch (err) { toast(err.message, "err"); }
     }));
+  }
+
+  // ---------- 100 sit-ups ----------
+  // One check-off per person per day: did you do your 100 today? Any day from
+  // the start through today can be checked or unchecked (back-dating), never a
+  // future day. Group total = days checked x 100.
+  const SU_REPS = C.situpReps || 100;
+  const SU_START = new Date((C.situpStart || C.startDate) + "T00:00:00");
+  const p2 = (n) => String(n).padStart(2, "0");
+  const dayKey = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+  const keyDate = (k) => new Date(k + "T00:00:00");
+  const fmtN = (n) => Math.round(n).toLocaleString();
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // Every day of the season (the start through the last weigh-in day).
+  function suSeason() {
+    const out = [], d = new Date(SU_START), end = new Date(START); end.setDate(end.getDate() + C.weeks * 7);
+    while (d <= end) { out.push(dayKey(d)); d.setDate(d.getDate() + 1); }
+    return out;
+  }
+  const suToday = () => dayKey(today());
+  const suOpen = () => { const t = suToday(); return suSeason().filter((k) => k <= t); };
+  const suSet = (uid, open) => new Set(state.situps.filter((s) => s.userId === uid && open.includes(s.day)).map((s) => s.day));
+
+  function suStats(u, open = suOpen()) {
+    const set = suSet(u.id, open);
+    let i = open.length - 1, streak = 0;
+    if (i >= 0 && !set.has(open[i]) && open[i] === suToday()) i--; // today isn't over yet, so it can't break a streak
+    for (; i >= 0 && set.has(open[i]); i--) streak++;
+    let best = 0, run = 0;
+    for (const k of open) { run = set.has(k) ? run + 1 : 0; best = Math.max(best, run); }
+    return { user: u, set, done: set.size, reps: set.size * SU_REPS, streak, best, rate: open.length ? set.size / open.length : 0, todayDone: set.has(suToday()) };
+  }
+  const suBoard = (open = suOpen()) => activeUsers().map((u) => suStats(u, open))
+    .sort((a, b) => b.done - a.done || b.streak - a.streak || b.best - a.best || a.user.name.localeCompare(b.user.name));
+
+  async function toggleSitup(day, done) {
+    if (!state.situpsReady) return toast("Sit-up check-offs open once the commissioner runs the database update", "err");
+    if (day > suToday()) return;
+    const uid = state.me.id;
+    const had = state.situps.some((s) => s.userId === uid && s.day === day);
+    if (had === done) return;
+    const before = state.situps;
+    state.situps = done ? [...before, { userId: uid, day }] : before.filter((s) => !(s.userId === uid && s.day === day));
+    haptic(); state.quiet = true; render();
+    try {
+      await S.setSitup(uid, day, done);
+      const isToday = day === suToday();
+      toast(done ? (isToday ? `Today's ${SU_REPS} is in` : `Logged ${shortDate(keyDate(day))}`) : `Unchecked ${isToday ? "today" : shortDate(keyDate(day))}`);
+      await refresh(); state.quiet = true; render();
+    } catch (err) { state.situps = before; state.quiet = true; render(); toast(err.message, "err"); }
+  }
+
+  // Compact "today" card on Home.
+  function situpMini() {
+    const t = suToday();
+    if (!suSeason().includes(t)) return "";
+    const s = suStats(state.me);
+    const sub = s.todayDone ? (s.streak > 1 ? `${s.streak}-day streak. Nice work.` : "Checked off for today.")
+      : s.streak ? `Keep your ${s.streak}-day streak alive.` : `${SU_REPS} sit-ups, then check it off.`;
+    return `<section class="card su-mini scope-core" style="--i:2">
+      <button type="button" class="su-mini-l tap" id="suGo" aria-label="Open sit-up tracker"><span class="icon-btn">${icon("pulse")}</span><div><b>Today's ${SU_REPS}</b><p>${sub}</p></div></button>
+      ${s.todayDone ? `<button type="button" class="pill accent" id="suToday" aria-label="Uncheck today">${icon("check", "sm")}Done</button>`
+        : `<button type="button" class="btn accent sm" id="suToday">Check off</button>`}
+    </section>`;
+  }
+  function bindSitupMini() {
+    const b = $("#suToday"); if (b) b.onclick = () => toggleSitup(suToday(), !suStats(state.me).todayDone);
+    const g = $("#suGo"); if (g) g.onclick = () => { haptic(); state.tab = "situps"; render(); window.scrollTo({ top: 0 }); };
+  }
+
+  // Count-up for big totals (skipped on quiet re-renders and reduced motion).
+  function countUp() {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    $$("[data-count]").forEach((el) => {
+      const to = +el.dataset.count; if (!to) return;
+      const t0 = performance.now(), dur = 1100;
+      const step = (t) => { const f = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - f, 3); el.textContent = fmtN(to * e); if (f < 1 && el.isConnected) requestAnimationFrame(step); };
+      el.textContent = "0"; requestAnimationFrame(step);
+    });
+  }
+
+  // Daily group check-offs as bars, one per day so far.
+  function suBars(open, members) {
+    if (!open.length) return "";
+    const counts = open.map((k) => activeUsers().filter((u) => state.situps.some((s) => s.userId === u.id && s.day === k)).length);
+    const W = 340, H = 120, L = 22, R = 6, T = 12, B = 20, n = Math.max(open.length, 7);
+    const max = Math.max(members, 1);
+    const slot = (W - L - R) / n, bw = Math.max(2, Math.min(18, slot * 0.66));
+    const y = (v) => T + (1 - v / max) * (H - T - B);
+    const tStep = Math.ceil(open.length / 5);
+    return `<svg viewBox="0 0 ${W} ${H}" class="chart su-bars" role="img" aria-label="Check-offs per day">
+      ${[0, max].map((g) => `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="grid"/><text x="${L - 6}" y="${y(g) + 3}" class="tick" text-anchor="end">${g}</text>`).join("")}
+      ${counts.map((c, i) => { const x = L + i * slot + (slot - bw) / 2, h = Math.max(c ? 3 : 0, (H - T - B) * (c / max)), last = i === open.length - 1;
+        return `<rect x="${x.toFixed(1)}" y="${(H - B - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(4, bw / 2).toFixed(1)}" class="bar ${last ? "now" : ""}" style="--k:${i}"><title>${shortDate(keyDate(open[i]))}: ${c} of ${members}</title></rect>`; }).join("")}
+      ${open.map((k, i) => (i % tStep === 0 || i === open.length - 1) && !(i !== open.length - 1 && open.length - 1 - i < tStep) ? `<text x="${(L + i * slot + slot / 2).toFixed(1)}" y="${H - 5}" class="tick" text-anchor="middle">${i === open.length - 1 ? "Today" : shortDate(keyDate(k))}</text>` : "").join("")}
+    </svg>`;
+  }
+
+  function renderSitups() {
+    const u = state.me;
+    const season = suSeason(), open = suOpen(), t = suToday();
+    const before = !open.length;
+    const board = suBoard(open);
+    const members = board.length;
+    const me = board.find((r) => r.user.id === u.id) || suStats(u, open);
+    const rk = board.findIndex((r) => r.user.id === u.id);
+    const groupReps = board.reduce((s, r) => s + r.reps, 0);
+    const todayCount = board.filter((r) => r.todayDone).length;
+    const possible = members * open.length;
+    const groupRate = possible ? board.reduce((s, r) => s + r.done, 0) / possible : 0;
+    const perfect = board.filter((r) => open.length && r.done === open.length).length;
+    const first = esc(u.name.split(/\s+/)[0]);
+    const dayNo = open.length;
+
+    let head, read;
+    if (before) { head = `${SU_REPS} a day starts ${longDate(SU_START)}.`; read = "Check off each day you hit your sit-ups. Forgot to log? You can back-date any day since the start."; }
+    else if (me.todayDone) { head = `Today's ${SU_REPS} is <em>in</em>.`; read = `That's ${me.done} of ${dayNo} days and <span class="num">${fmtN(me.reps)}</span> sit-ups so far${me.streak > 1 ? `, on a ${me.streak}-day streak` : ""}.`; }
+    else if (!me.done) { head = `Your first ${SU_REPS} is waiting, ${first}.`; read = "Knock them out, then check off today. Already did some days and forgot to log them? Tap them in your log below."; }
+    else if (me.streak) { head = `<em class="num">${me.streak}-day</em> streak on the line.`; read = `Check off today's ${SU_REPS} to keep it going. You're at ${me.done} of ${dayNo} days.`; }
+    else { head = `Today is a fresh ${SU_REPS}, ${first}.`; read = `You've logged ${me.done} of ${dayNo} days. Every day counts the same, so today's a good one to add. Missed logging one? Back-date it below.`; }
+
+    const arcs = [
+      { color: "--violet", p: me.rate },
+      { color: "--sky", p: members ? todayCount / members : 0 },
+      { color: "--mint", p: dayNo ? me.streak / dayNo : 0 },
+    ];
+    const center = `<b class="num ${groupReps >= 100000 ? "long" : ""}" data-count="${groupReps}">${fmtN(groupReps)}</b><span>sit-ups by the group</span>`;
+    const gauges = [
+      ["--violet", "Your reps", fmtN(me.reps), ""],
+      ["--mint", "Streak", me.streak, me.streak === 1 ? "day" : "days"],
+      ["--sky", "Rank", rk >= 0 && me.done ? rk + 1 : "–", rk >= 0 && me.done ? `of ${members}` : ""],
+    ];
+
+    // Calendar: the season in weeks, through the week that holds today.
+    const lastShown = Math.min(season.length - 1, Math.max(6, (Math.floor(Math.max(0, open.length - 1) / 7) + 1) * 7 - 1));
+    const shown = season.slice(0, lastShown + 1);
+    const heads = Array.from({ length: 7 }, (_, i) => { const d = new Date(SU_START); d.setDate(d.getDate() + i); return d.toLocaleDateString(undefined, { weekday: "narrow" }); });
+    const cells = shown.map((k, i) => {
+      const d = keyDate(k), fut = k > t, done = me.set.has(k), isT = k === t;
+      const mon = i === 0 || d.getDate() === 1 ? `<small>${d.toLocaleDateString(undefined, { month: "short" })}</small>` : "";
+      const label = `${longDate(d)}: ${fut ? "upcoming" : done ? "done, tap to uncheck" : "not logged, tap to check off"}`;
+      return `<button type="button" class="cd ${fut ? "fut" : done ? "done" : "miss"} ${isT ? "today" : ""}" ${fut ? "disabled" : `data-day="${k}"`} aria-label="${label}" aria-pressed="${done}" style="--k:${i}">${mon}<span class="num">${d.getDate()}</span>${done ? icon("check", "xs") : ""}</button>`;
+    }).join("");
+
+    const row = (r, i) => `<div class="rank-row su-row tap ${r.user.id === u.id ? "me" : ""}" style="--i:${i}" data-person="${r.user.id}" role="button" tabindex="0">
+        <div class="rk num ${i < 3 && r.done ? "p" + (i + 1) : ""}">${i + 1}</div>${avatar(r.user)}
+        <div style="min-width:0"><div class="nm-row"><span class="nm">${esc(r.user.name)}</span>${r.streak > 1 ? `<span class="streak num">${icon("zap", "xs")}${r.streak}</span>` : ""}</div><div class="meter"><i style="width:${Math.max(r.done ? 4 : 0, r.rate * 100)}%"></i></div></div>
+        <div class="v"><b class="num">${r.done}<small> / ${dayNo}</small></b><small class="num">${fmtN(r.reps)} reps</small></div>
+      </div>`;
+
+    const banner = state.situpsReady ? "" : `<section class="card" style="--i:1"><div class="row" style="gap:12px;align-items:flex-start">${icon("clock")}<div><b style="font-weight:500">Almost ready</b><p class="dim" style="font-size:13.5px;margin-top:2px">Check-offs open as soon as the commissioner runs a quick database update. Nothing to do on your end.</p></div></div></section>`;
+
+    $app.innerHTML = `<div class="stack scope-core">
+      <section class="signal">
+        ${orbHTML(arcs, center, "Your completion, the group today, and your streak")}
+        <div class="say">
+          <div class="when">${longDate(today())} · ${before ? "Pre-season" : `Day ${dayNo} of ${season.length}`} · ${SU_REPS} sit-ups a day</div>
+          <h1>${head}</h1>
+          <p class="read">${read}</p>
+          <div class="gauges">${gauges.map(([c, k, v, sfx], i) => `<div class="gauge" style="--i:${i}"><div class="k"><i style="background:var(${c})"></i>${k}</div><div class="v num">${v} <span>${sfx}</span></div></div>`).join("")}</div>
+        </div>
+      </section>
+      ${banner}
+      ${before ? "" : `<section class="card lit su-today ${me.todayDone ? "on" : ""}" style="--i:1">
+        <div class="card-head"><div><div class="card-title">Today</div><div class="sub">${longDate(today())}</div></div>${me.todayDone ? `<span class="pill accent">${icon("check", "sm")}Logged</span>` : `<span class="pill warn live"><span class="dot"></span>Open</span>`}</div>
+        <button type="button" class="su-check" id="suToggle" aria-pressed="${me.todayDone}">
+          <span class="box">${icon("check")}</span>
+          <span class="txt"><b>${me.todayDone ? `${SU_REPS} sit-ups done` : `I did my ${SU_REPS} today`}</b><small>${me.todayDone ? "Tap to undo" : "Tap to check it off"}</small></span>
+        </button>
+      </section>`}
+      ${before ? "" : `<section class="card" style="--i:2">
+        <div class="card-head"><div class="card-title">${icon("calendar")}Your log</div><span class="eyebrow num">${me.done} of ${dayNo} days</span></div>
+        <div class="cal"><div class="cal-h">${heads.map((h) => `<span>${h}</span>`).join("")}</div><div class="cal-g">${cells}</div></div>
+        <p class="note">${icon("info", "sm")}<span>Forgot a day? Tap any past day to check it off, or tap again to clear it. Days ahead unlock as they arrive.</span></p>
+      </section>`}
+      <div class="sech" style="--i:3"><h2>Sit-up board</h2><p>Ranked by days completed, then streak</p></div>
+      <section class="card glow" style="--i:4">
+        <div class="card-head"><div class="card-title">${icon("trophy")}Days completed</div><span class="eyebrow">${plural(members, "member", "members")}</span></div>
+        ${members && !before ? board.map(row).join("") : `<div class="empty"><span class="icon-btn">${icon("pulse")}</span>The board fills in once the season starts.</div>`}
+        <p class="note">${icon("info", "sm")}<span>Tap anyone for their weight profile. The bolt shows a current streak of 2 days or more. Today doesn't break a streak until it's over.</span></p>
+      </section>
+      ${before ? "" : `<section class="card glow" style="--i:5;--c:var(--sky)">
+        <div class="card-head"><div class="card-title">${icon("users")}The group</div><span class="eyebrow">${SU_REPS} per check-off</span></div>
+        <div class="big num" style="position:relative;z-index:1">${fmtN(groupReps)} <span>sit-ups together</span></div>
+        <div class="kv" style="margin:14px 0 16px">
+          <div><div class="k">Done today</div><div class="v num">${todayCount} <span class="muted" style="font-weight:400">of ${members}</span></div></div>
+          <div><div class="k">Completion</div><div class="v num">${Math.round(groupRate * 100)}%</div></div>
+          <div><div class="k">Perfect so far</div><div class="v num">${perfect} <span class="muted" style="font-weight:400">of ${members}</span></div></div>
+        </div>
+        <div class="eyebrow" style="margin-bottom:6px;position:relative;z-index:1">Check-offs per day</div>
+        ${suBars(open, members)}
+      </section>`}
+    </div>`;
+
+    const tg = $("#suToggle"); if (tg) tg.onclick = () => toggleSitup(t, !me.todayDone);
+    $$(".cd[data-day]").forEach((b) => (b.onclick = () => toggleSitup(b.dataset.day, !me.set.has(b.dataset.day))));
+    $$("[data-person]").forEach((b) => (b.onclick = () => { haptic(); personSheet(userById(b.dataset.person)); }));
   }
 
   // ---------- commissioner ----------

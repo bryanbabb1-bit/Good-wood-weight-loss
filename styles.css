@@ -456,4 +456,43 @@ button.pill { cursor: pointer; }
 .wt { flex: none; font-size: 12px; color: var(--faint); display: inline-flex; align-items: center; }
 .wt .icon { width: 12px; height: 12px; }
 
+/* ---------- 100 sit-ups ---------- */
+.scope-core { --accent: var(--violet); --accent-ink: #120a33; }
+.quiet .card, .quiet .sech, .quiet .signal, .quiet .gauge, .quiet .rank-row, .quiet .rank-row .meter i, .quiet .cd, .quiet .su-bars .bar, .quiet .progress i { animation: none !important; }
+.orbmid b.long { font-size: 40px; }
+.su-mini { display: flex; align-items: center; gap: 12px; }
+.su-mini-l { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; text-align: left; }
+.su-mini-l .icon-btn { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.su-mini-l b { font-weight: 500; }
+.su-mini-l p { font-size: 13px; color: var(--dim); margin-top: 1px; }
+.su-check { width: 100%; display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: 20px; text-align: left; background: rgba(0, 0, 0, .2); border: 1px solid var(--line2); transition: background .3s var(--ease), border-color .3s, transform .12s var(--ease); position: relative; z-index: 1; }
+.su-check:active { transform: scale(.98); }
+.su-check .box { width: 52px; height: 52px; border-radius: 17px; flex: none; display: grid; place-items: center; border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent); color: transparent; transition: all .35s var(--spring); }
+.su-check .box .icon { width: 26px; height: 26px; stroke-width: 2.4; transform: scale(.4); transition: transform .4s var(--spring); }
+.su-check .txt b { display: block; font-size: 18px; font-weight: 400; letter-spacing: -.015em; }
+.su-check .txt small { font-size: 12.5px; color: var(--dim); }
+.su-today.on .su-check { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.su-today.on .su-check .box { border: 0; background: var(--accent); color: var(--accent-ink); box-shadow: 0 10px 30px -8px var(--accent); }
+.su-today.on .su-check .box .icon { transform: none; }
+.cal { position: relative; z-index: 1; }
+.cal-h, .cal-g { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-h span { text-align: center; font-size: 11px; color: var(--faint); padding-bottom: 6px; }
+.cd { position: relative; aspect-ratio: 1; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-size: 14px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); transition: background .25s var(--ease), border-color .25s, transform .12s var(--ease); animation: pop .4s var(--spring) both; animation-delay: calc(var(--k, 0) * 8ms + 120ms); }
+.cd:not([disabled]):active { transform: scale(.9); }
+.cd small { position: absolute; top: 3px; font-size: 8.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+.cd .icon { position: absolute; bottom: 4px; stroke-width: 2.6; width: 11px; height: 11px; }
+.cd.miss { border-style: dashed; color: var(--dim); }
+.cd.done { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--ink); box-shadow: 0 0 16px -6px var(--accent); }
+.cd.done small { color: color-mix(in srgb, var(--ink) 70%, transparent); }
+.cd.done .icon { color: var(--accent); }
+.cd.today { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--ink); }
+.cd.today.done { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent), 0 0 18px -4px var(--accent); }
+.cd.fut { background: transparent; border-color: transparent; color: var(--faint); opacity: .55; }
+.su-row .rk.p1 { color: var(--gold); } .su-row .rk.p2 { color: var(--silver); } .su-row .rk.p3 { color: var(--bronze); }
+.su-row .v b small { font-size: 12px; color: var(--dim); display: inline; }
+.streak { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--mint); }
+.su-bars .bar { fill: color-mix(in srgb, var(--accent) 55%, transparent); transform-box: fill-box; transform-origin: bottom; animation: rise-y .7s var(--ease) both; animation-delay: calc(var(--k, 0) * 12ms + 200ms); }
+.su-bars .bar.now { fill: var(--accent); }
+@keyframes rise-y { from { transform: scaleY(0); } }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .chart .line { stroke-dashoffset: 0; } }

@@ -6,6 +6,7 @@ Mobile-first web app (installable to the home screen) for the group weight chall
 - **Board:** weekly and overall leaderboards, separate Lose and Gain tracks, ranked by % change
 - **Group:** total lbs, average %, who still needs to weigh in, group trend chart
 - **Shouts:** automatic weekly highlights (biggest loser, top gainer, milestones, perfect attendance) plus kudos with reactions
+- **Sit-ups:** daily 100 sit-up check-off. Back-date any day since the start (no future days), streaks, its own leaderboard (days completed, then streak) and a group total (check-offs x 100)
 - **Commissioner:** passcode-gated admin to add people, set tracks, reset PINs, fix any weigh-in, delete shouts, export/import backups
 
 Raw weights are only visible to the person and the commissioner; everyone else sees % and lbs changed.

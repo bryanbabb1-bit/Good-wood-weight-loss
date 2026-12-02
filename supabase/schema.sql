@@ -42,11 +42,20 @@ create table if not exists gw_shouts (
 
 create table if not exists gw_settings (key text primary key, value text);
 
+-- 100 sit-up challenge: one row per person per day they did their sit-ups.
+create table if not exists gw_situps (
+  user_id uuid not null references gw_participants (id) on delete cascade,
+  day date not null,
+  at timestamptz not null default now(),
+  primary key (user_id, day)
+);
+
 alter table gw_participants enable row level security;
 alter table gw_weighins enable row level security;
 alter table gw_shouts enable row level security;
 alter table gw_settings enable row level security;
-revoke all on gw_participants, gw_weighins, gw_shouts, gw_settings from anon, authenticated;
+alter table gw_situps enable row level security;
+revoke all on gw_participants, gw_weighins, gw_shouts, gw_settings, gw_situps from anon, authenticated;
 
 -- ---------- internal helpers (not callable by the app) ----------
 create or replace function gw_auth(p_uid uuid, p_hash text) returns boolean
@@ -64,7 +73,8 @@ language sql stable security definer set search_path = public as $$
   select json_build_object(
     'users', coalesce((select json_agg(json_build_object('id', id, 'name', name, 'track', track, 'active', active, 'showWeight', show_weight) order by created_at) from gw_participants), '[]'),
     'weighins', coalesce((select json_agg(json_build_object('id', id, 'userId', user_id, 'week', week, 'weight', weight, 'at', at)) from gw_weighins), '[]'),
-    'shouts', coalesce((select json_agg(json_build_object('id', id, 'fromId', from_id, 'toId', to_id, 'text', text, 'at', at, 'reactions', reactions)) from gw_shouts), '[]')
+    'shouts', coalesce((select json_agg(json_build_object('id', id, 'fromId', from_id, 'toId', to_id, 'text', text, 'at', at, 'reactions', reactions)) from gw_shouts), '[]'),
+    'situps', coalesce((select json_agg(json_build_object('userId', user_id, 'day', day)) from gw_situps), '[]')
   );
 $$;
 
@@ -155,6 +165,21 @@ begin
   update gw_shouts set reactions = jsonb_set(r, array[p_emoji], lst) where id = p_shout;
 end $$;
 
+-- Check off (or clear) a day of sit-ups. Any day from the challenge start
+-- through today can be set, so people can back-date days they forgot to log.
+-- current_date + 1 allows for time zones ahead of the server's UTC clock.
+create or replace function gw_situp(p_uid uuid, p_hash text, p_day date, p_done boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not gw_auth(p_uid, p_hash) then raise exception 'Please log in again'; end if;
+  if p_day < date '2026-11-30' or p_day > current_date + 1 then raise exception 'You can only log days from the start through today'; end if;
+  if p_done then
+    insert into gw_situps (user_id, day) values (p_uid, p_day) on conflict (user_id, day) do nothing;
+  else
+    delete from gw_situps where user_id = p_uid and day = p_day;
+  end if;
+end $$;
+
 -- ---------- commissioner functions ----------
 create or replace function gw_admin_has() returns boolean
 language sql stable security definer set search_path = public as $$
@@ -205,12 +230,18 @@ begin
     end if;
   when 'delete_weighin' then delete from gw_weighins where id = (p_args ->> 'id')::uuid;
   when 'delete_shout' then delete from gw_shouts where id = (p_args ->> 'id')::uuid;
+  when 'set_situp' then
+    if (p_args ->> 'done')::boolean then
+      insert into gw_situps (user_id, day) values ((p_args ->> 'userId')::uuid, (p_args ->> 'day')::date) on conflict (user_id, day) do nothing;
+    else
+      delete from gw_situps where user_id = (p_args ->> 'userId')::uuid and day = (p_args ->> 'day')::date;
+    end if;
   when 'export' then
     return json_build_object(
       'users', coalesce((select json_agg(json_build_object('id', id, 'name', name, 'track', track, 'active', active, 'showWeight', show_weight, 'pinHash', pin_hash) order by created_at) from gw_participants), '[]'),
-      'weighins', (gw_snapshot() -> 'weighins'), 'shouts', (gw_snapshot() -> 'shouts'));
+      'weighins', (gw_snapshot() -> 'weighins'), 'shouts', (gw_snapshot() -> 'shouts'), 'situps', (gw_snapshot() -> 'situps'));
   when 'import' then
-    delete from gw_shouts; delete from gw_weighins; delete from gw_participants;
+    delete from gw_situps; delete from gw_shouts; delete from gw_weighins; delete from gw_participants;
     insert into gw_participants (id, name, track, active, pin_hash, show_weight)
       select (u ->> 'id')::uuid, u ->> 'name', u ->> 'track', coalesce((u ->> 'active')::boolean, true), u ->> 'pinHash', coalesce((u ->> 'showWeight')::boolean, false)
       from jsonb_array_elements(p_args -> 'users') u;
@@ -220,6 +251,10 @@ begin
     insert into gw_shouts (id, from_id, to_id, text, at, reactions)
       select (s ->> 'id')::uuid, (s ->> 'fromId')::uuid, nullif(s ->> 'toId', '')::uuid, s ->> 'text', coalesce((s ->> 'at')::timestamptz, now()), coalesce(s -> 'reactions', '{}')
       from jsonb_array_elements(coalesce(p_args -> 'shouts', '[]')) s;
+    insert into gw_situps (user_id, day)
+      select (x ->> 'userId')::uuid, (x ->> 'day')::date
+      from jsonb_array_elements(coalesce(p_args -> 'situps', '[]')) x
+      on conflict (user_id, day) do nothing;
   else raise exception 'Unknown action %', p_action;
   end case;
   return null;
@@ -227,7 +262,7 @@ end $$;
 
 grant execute on function gw_login(text, text), gw_data(uuid, text), gw_weighin(uuid, text, int, numeric),
   gw_log_weight(uuid, text, int, numeric, uuid), gw_delete_weight(uuid, text, uuid),
-  gw_set_pin(uuid, text, text), gw_set_privacy(uuid, text, boolean), gw_shout(uuid, text, uuid, text), gw_react(uuid, text, uuid, text),
+  gw_set_pin(uuid, text, text), gw_set_privacy(uuid, text, boolean), gw_situp(uuid, text, date, boolean), gw_shout(uuid, text, uuid, text), gw_react(uuid, text, uuid, text),
   gw_admin_has(), gw_admin_set(text), gw_admin(text, text, jsonb) to anon, authenticated;
 
 -- Tell the Supabase API to pick up the new functions right away.

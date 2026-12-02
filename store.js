@@ -14,7 +14,7 @@
       try { return JSON.parse(localStorage.getItem(KEY)) || this.empty(); }
       catch { return this.empty(); }
     }
-    empty() { return { users: [], weighins: [], shouts: [], adminHash: null }; }
+    empty() { return { users: [], weighins: [], shouts: [], situps: [], adminHash: null }; }
     save(d) { localStorage.setItem(KEY, JSON.stringify(d)); }
 
     async listUsers() { return this.load().users; }
@@ -75,6 +75,15 @@
 
     async setPrivacy(id, show) { return this.updateUser(id, { showWeight: !!show }); }
 
+    // Sit-ups: one row per person per day they did their 100 ({ userId, day: "YYYY-MM-DD" }).
+    async listSitups() { return this.load().situps || []; }
+    async setSitup(userId, day, done) {
+      const d = this.load();
+      d.situps = (d.situps || []).filter((s) => !(s.userId === userId && s.day === day));
+      if (done) d.situps.push({ userId, day, at: new Date().toISOString() });
+      this.save(d);
+    }
+
     async hasAdmin() { return !!this.load().adminHash; }
     async setAdmin(pass) { const d = this.load(); d.adminHash = await sha("admin:" + pass); this.save(d); }
     async checkAdmin(pass) { return this.load().adminHash === (await sha("admin:" + pass)); }
@@ -124,6 +133,17 @@
     async listUsers() { return (await this.all()).users; }
     async listWeighins() { return (await this.all()).weighins; }
     async listShouts() { return (await this.all()).shouts; }
+    // Undefined until the database has the sit-up update (the app shows a notice).
+    async listSitups() { return (await this.all()).situps; }
+    async setSitup(userId, day, done) {
+      try {
+        if (this.adminHash) return await this.admin("set_situp", { userId, day, done });
+        return await this.me("gw_situp", { p_day: day, p_done: done });
+      } catch (e) {
+        if (/could not find|schema cache|does not exist|unknown action/i.test(e.message)) throw new Error("Sit-up check-offs need a quick database update first");
+        throw e;
+      }
+    }
 
     async login(name, pin) {
       const hash = await sha(pin);
